@@ -29,11 +29,16 @@ terminal.
 
 ## Features
 
-- **Sidebar chat** in an activity-bar view, plus **Open Chat in Editor** for a second pane. Both share one session.
+- **Secondary Side Bar chat**: the view is contributed with `viewsContainers.secondarySidebar`, so it opens on
+  the right next to Copilot Chat (requires VS Code **1.106+**). **Open Chat in Editor** gives the same chat in
+  an editor tab; both share one session.
 - **Streaming transcript**: user turns, agent replies (Markdown), collapsible reasoning ("Thought"), tool calls,
   plans, notices. Auto-scroll only when you are near the bottom.
-- **Tool calls** show kind, status, raw input/output and affected files; clicking a location opens it at the line.
-- **Diff review**: any `diff` tool content gets a **Review diff** button that opens the native diff editor.
+- **Editor-linked files**: tool calls list the files they read or edited, clicking a location opens the real
+  editor at that line, `@path:line` mentions in agent replies are links, and attachment chips jump back to the
+  source selection. `diff` content gets **Review diff** (native diff against the file on disk) and **Open file**.
+- **Styling matches Copilot Chat**: the webview uses the workbench `--vscode-chat-*` theme variables, the
+  official codicon font and the standard dropdown/input/button components.
 - **Permission prompts** rendered inline in the transcript, with `cursorAgent.autoApprove` for read-only or
   full auto-approval.
 - **Modes and models** pickers in the composer (`agent` / `plan` / `ask`, any model the account exposes).
@@ -56,7 +61,8 @@ cursor-agent login
 cursor-agent --version                        # sanity check
 ```
 
-1. Install the extension and run **Cursor Agent: Open Chat** (or click the sparkle icon in the activity bar).
+1. Install the extension and run **Cursor Agent: Open Chat**; the Cursor Agent icon appears in the Secondary
+   Side Bar (right). Drag its container if you prefer it elsewhere.
 2. The panel starts `cursor-agent acp` in the first workspace folder and creates a session.
 3. Ask something, or select code and press `Cmd+Alt+A` (`Ctrl+Alt+A`) to stage it as context.
 
@@ -67,7 +73,7 @@ absolute path.
 
 | Command | Description |
 | --- | --- |
-| `Cursor Agent: Open Chat` | Focus the sidebar chat. |
+| `Cursor Agent: Open Chat` | Focus the Secondary Side Bar chat. |
 | `Cursor Agent: New Session` | Start a fresh ACP session. |
 | `Cursor Agent: Resume Session…` | Pick from saved sessions of this workspace. |
 | `Cursor Agent: Attach Selection to Chat` | Stage the current selection (`Cmd/Ctrl+Alt+A`). |
@@ -141,6 +147,16 @@ npm run package     # vsce package
 The agent can read/write files and run commands inside the workspace — that is the point of an agent, and the
 extension does not add a sandbox. Permission prompts come from the agent; `cursorAgent.autoApprove` weakens them
 deliberately. Review diffs before trusting changes, and only enable `always` in workspaces you trust.
+
+## Editor integration
+
+| Where | Behaviour |
+| --- | --- |
+| Tool card *Files* | Opens the file at the reported line/column range in the active editor. |
+| Tool card *Changes* | **Review diff** compares the pre-edit text with the file on disk; **Open file** reveals it. |
+| Agent reply `@path:line` | Rendered as a link; clicking it opens the file at that range. |
+| Attachment chip | Clicking the chip label opens its file/selection; `×` removes it. |
+| `fs/write_text_file` | Writes go through VS Code's file system, so open editors refresh from disk. |
 
 ## Icon
 

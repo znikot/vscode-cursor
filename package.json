@@ -2,7 +2,7 @@
   "name": "cursor-agent-cli",
   "displayName": "Cursor Agent",
   "description": "Cursor's coding agent inside VS Code: a native side-panel chat powered by the official cursor-agent CLI over the Agent Client Protocol (ACP).",
-  "version": "0.2.0",
+  "version": "0.1.0",
   "publisher": "znikot",
   "license": "MIT",
   "repository": {
@@ -10,7 +10,7 @@
     "url": "https://github.com/znikot/vscode-cursor.git"
   },
   "engines": {
-    "vscode": "^1.90.0"
+    "vscode": "^1.106.0"
   },
   "categories": [
     "Other",
@@ -28,10 +28,12 @@
   ],
   "icon": "media/icon.png",
   "main": "./dist/extension.js",
-  "activationEvents": [],
+  "activationEvents": [
+    "onStartupFinished"
+  ],
   "contributes": {
     "viewsContainers": {
-      "activitybar": [
+      "secondarySidebar": [
         {
           "id": "cursorAgent",
           "title": "Cursor Agent",
@@ -312,7 +314,8 @@
   "devDependencies": {
     "@types/jsdom": "^30.0.0",
     "@types/node": "^22.10.2",
-    "@types/vscode": "^1.90.0",
+    "@types/vscode": "^1.106.0",
+    "@vscode/codicons": "^0.0.46-24",
     "esbuild": "^0.24.0",
     "jsdom": "^31.0.1",
     "typescript": "^5.7.2"

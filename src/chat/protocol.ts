@@ -52,7 +52,7 @@ export type WebviewMessage =
   | { type: "setModel"; modelId: string }
   | { type: "permission"; id: string; optionId: string }
   | { type: "openDiff"; toolId: string; index: number }
-  | { type: "openFile"; path: string; line?: number }
+  | { type: "openFile"; path: string; line?: number; endLine?: number }
   | { type: "openLink"; href: string }
   | { type: "removeContext"; id: string }
   | { type: "attach" }

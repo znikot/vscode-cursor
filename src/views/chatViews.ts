@@ -14,6 +14,7 @@ function nonce(): string {
 export function renderChatHtml(webview: vscode.Webview, extensionUri: vscode.Uri): string {
   const scriptUri = webview.asWebviewUri(vscode.Uri.joinPath(extensionUri, "dist", "webview.js"));
   const styleUri = webview.asWebviewUri(vscode.Uri.joinPath(extensionUri, "dist", "webview.css"));
+  const fontUri = webview.asWebviewUri(vscode.Uri.joinPath(extensionUri, "dist", "codicon.ttf"));
   const cspNonce = nonce();
   return `<!DOCTYPE html>
 <html lang="en">
@@ -22,6 +23,13 @@ export function renderChatHtml(webview: vscode.Webview, extensionUri: vscode.Uri
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src ${webview.cspSource} https: data:; style-src ${webview.cspSource} 'unsafe-inline'; script-src 'nonce-${cspNonce}'; font-src ${webview.cspSource};" />
   <link rel="stylesheet" href="${styleUri}" />
+  <style>
+    @font-face {
+      font-family: "codicon";
+      font-display: block;
+      src: url("${fontUri}") format("truetype");
+    }
+  </style>
   <title>Cursor Agent</title>
 </head>
 <body>
@@ -29,9 +37,9 @@ export function renderChatHtml(webview: vscode.Webview, extensionUri: vscode.Uri
     <header>
       <div id="title">Cursor Agent</div>
       <div class="header-actions">
-        <button class="ghost" id="sessionsButton" title="Sessions" aria-label="Sessions">&#9776;</button>
-        <button class="ghost" id="newButton" title="New session" aria-label="New session">&#43;</button>
-        <button class="ghost" id="settingsButton" title="Settings" aria-label="Settings">&#9881;</button>
+        <button class="ghost" id="sessionsButton" title="Sessions" aria-label="Sessions"><span class="codicon codicon-history"></span></button>
+        <button class="ghost" id="newButton" title="New Session" aria-label="New Session"><span class="codicon codicon-add"></span></button>
+        <button class="ghost" id="settingsButton" title="Settings" aria-label="Settings"><span class="codicon codicon-gear"></span></button>
       </div>
       <div id="sessionMenu" class="menu hidden"></div>
     </header>
@@ -39,16 +47,15 @@ export function renderChatHtml(webview: vscode.Webview, extensionUri: vscode.Uri
     <main id="transcript" role="log" aria-live="polite"></main>
     <div id="contexts" class="hidden"></div>
     <footer class="composer">
-      <div class="composer-row">
-        <select id="mode" aria-label="Mode"></select>
-        <select id="model" aria-label="Model"></select>
-      </div>
-      <textarea id="input" rows="1" placeholder="Ask Cursor… (Enter to send, Shift+Enter for a new line)" aria-label="Message"></textarea>
-      <div class="composer-actions">
-        <button class="ghost" id="attach" title="Attach context" aria-label="Attach context">@</button>
-        <span class="spacer"></span>
-        <button id="stop" class="hidden">Stop</button>
-        <button id="send">Send</button>
+      <div class="composer-box">
+        <textarea id="input" rows="1" placeholder="Ask Cursor… (Enter to send, Shift+Enter for a new line)" aria-label="Message"></textarea>
+        <div class="composer-row">
+          <select id="mode" aria-label="Mode" title="Mode"></select>
+          <select id="model" aria-label="Model" title="Model"></select>
+          <button class="ghost" id="attach" title="Attach context" aria-label="Attach context"><span class="codicon codicon-attach"></span></button>
+          <button class="ghost hidden" id="stop" title="Stop" aria-label="Stop"><span class="codicon codicon-debug-stop"></span></button>
+          <button class="ghost" id="send" title="Send" aria-label="Send"><span class="codicon codicon-send"></span></button>
+        </div>
       </div>
     </footer>
   </div>

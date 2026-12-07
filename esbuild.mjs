@@ -1,19 +1,9 @@
 import * as esbuild from "esbuild";
+import { copyFileSync, mkdirSync } from "node:fs";
 
 const watch = process.argv.includes("--watch");
 
 /** @type {import('esbuild').BuildOptions} */
-const shared = {
-  bundle: true,
-  platform: "browser",
-  format: "iife",
-  target: "es2022",
-  outdir: "dist",
-  sourcemap: true,
-  minify: !watch,
-  logLevel: "info",
-};
-
 const extension = {
   entryPoints: [{ in: "src/extension.ts", out: "extension" }],
   bundle: true,
@@ -27,11 +17,20 @@ const extension = {
   logLevel: "info",
 };
 
+/** @type {import('esbuild').BuildOptions} */
 const webview = {
-  ...shared,
   entryPoints: [{ in: "src/webview/main.ts", out: "webview" }],
+  bundle: true,
+  platform: "browser",
+  format: "iife",
+  target: "es2022",
+  outdir: "dist",
+  sourcemap: true,
+  minify: !watch,
+  logLevel: "info",
 };
 
+/** @type {import('esbuild').BuildOptions} */
 const styles = {
   entryPoints: [{ in: "src/webview/style.css", out: "webview" }],
   bundle: true,
@@ -40,9 +39,17 @@ const styles = {
   minify: !watch,
 };
 
+function copyCodicons() {
+  mkdirSync("dist", { recursive: true });
+  copyFileSync("node_modules/@vscode/codicons/dist/codicon.ttf", "dist/codicon.ttf");
+}
+
 if (watch) {
+  copyCodicons();
   const contexts = await Promise.all([esbuild.context(extension), esbuild.context(webview), esbuild.context(styles)]);
   await Promise.all(contexts.map((ctx) => ctx.watch()));
 } else {
   await Promise.all([esbuild.build(extension), esbuild.build(webview), esbuild.build(styles)]);
+  copyCodicons();
+  console.log("dist/codicon.ttf");
 }

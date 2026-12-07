@@ -1,5 +1,6 @@
 import * as vscode from "vscode";
 import * as path from "node:path";
+import { existsSync } from "node:fs";
 import { AcpClient } from "../acp/client.ts";
 import { RequestCancelledError } from "../acp/jsonrpc.ts";
 import type {
@@ -1007,7 +1008,7 @@ export class ChatController implements vscode.Disposable {
         void this.openDiff(message.toolId, message.index);
         break;
       case "openFile":
-        void this.openFile(message.path, message.line);
+        void this.openFile(message.path, message.line, message.endLine);
         break;
       case "openLink":
         void this.openLink(message.href);
@@ -1038,15 +1039,19 @@ export class ChatController implements vscode.Disposable {
     }
     try {
       const language = languageForPath(diff.path);
-      const left = diff.oldText !== undefined
-        ? await vscode.workspace.openTextDocument({ content: diff.oldText, language })
-        : await vscode.workspace.openTextDocument({ content: "", language });
-      const right = await vscode.workspace.openTextDocument({ content: diff.newText, language });
+      const left = await vscode.workspace.openTextDocument({
+        content: diff.oldText ?? "",
+        language,
+      });
+      // Prefer the real file on the right so the diff tracks the editor buffer.
+      const right = existsSync(diff.path)
+        ? vscode.Uri.file(diff.path)
+        : (await vscode.workspace.openTextDocument({ content: diff.newText, language })).uri;
       await vscode.commands.executeCommand(
         "vscode.diff",
         left.uri,
-        right.uri,
-        `${path.basename(diff.path)} (agent proposal)`,
+        right,
+        `${path.basename(diff.path)} (Cursor Agent)`,
         { preview: true },
       );
     } catch (error) {
@@ -1054,17 +1059,31 @@ export class ChatController implements vscode.Disposable {
     }
   }
 
-  async openFile(filePath: string, line?: number): Promise<void> {
+  /** Open (or reveal) a file the agent read, edited or that the user attached. */
+  async openFile(filePath: string, line?: number, endLine?: number): Promise<void> {
+    const absolute = path.isAbsolute(filePath)
+      ? filePath
+      : path.join(workspaceCwd() ?? "", filePath.replace(/^[\.\/\\]+/, ""));
     try {
-      const document = await vscode.workspace.openTextDocument(vscode.Uri.file(filePath));
-      const editor = await vscode.window.showTextDocument(document, { preview: true });
+      const document = await vscode.workspace.openTextDocument(vscode.Uri.file(absolute));
+      const editor = await vscode.window.showTextDocument(document, {
+        preview: true,
+        viewColumn: vscode.ViewColumn.Active,
+      });
       if (line && line > 0) {
-        const position = new vscode.Position(Math.min(line - 1, document.lineCount - 1), 0);
-        editor.selection = new vscode.Selection(position, position);
-        editor.revealRange(new vscode.Range(position, position), vscode.TextEditorRevealType.InCenterIfOutsideViewport);
+        const startLine = Math.min(line - 1, Math.max(0, document.lineCount - 1));
+        const end = Math.min(Math.max(startLine, (endLine ?? line) - 1), Math.max(0, document.lineCount - 1));
+        const start = new vscode.Position(startLine, 0);
+        const endPosition = new vscode.Position(end, document.lineAt(end).text.length);
+        editor.selection = new vscode.Selection(start, endPosition);
+        editor.revealRange(
+          new vscode.Range(start, endPosition),
+          vscode.TextEditorRevealType.InCenterIfOutsideViewport,
+        );
       }
     } catch (error) {
-      this.log.warn(`could not open ${filePath}: ${errorMessage(error)}`);
+      this.log.warn(`could not open ${absolute}: ${errorMessage(error)}`);
+      void vscode.window.showWarningMessage(`Cursor Agent: cannot open ${absolute}.`);
     }
   }
 

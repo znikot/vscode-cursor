@@ -23,11 +23,14 @@ const html = `<!DOCTYPE html><html><body>
     <main id="transcript"></main>
     <div id="contexts" class="hidden"></div>
     <footer class="composer">
-      <div class="composer-row"><select id="mode"></select><select id="model"></select></div>
-      <textarea id="input"></textarea>
-      <div class="composer-actions">
-        <button id="attach"></button><span class="spacer"></span>
-        <button id="stop" class="hidden"></button><button id="send"></button>
+      <div class="composer-box">
+        <textarea id="input"></textarea>
+        <div class="composer-row">
+          <select id="mode"></select><select id="model"></select>
+          <button class="ghost" id="attach"></button>
+          <button class="ghost hidden" id="stop"></button>
+          <button class="ghost" id="send"></button>
+        </div>
       </div>
     </footer>
   </div>
@@ -136,7 +139,7 @@ test("renders markdown, tool cards, permission options and contexts", async () =
   assert.ok(tool, "tool card should render");
   assert.match(tool!.textContent ?? "", /Edit src\/a\.ts/);
   assert.equal(tool!.querySelectorAll("[data-diff]").length, 1);
-  assert.equal(tool!.querySelectorAll("[data-path]").length, 1);
+  assert.ok(tool!.querySelectorAll("[data-path]").length >= 2, "diff and location should both link files");
 
   const permission = transcript.querySelector(".item-permission");
   assert.ok(permission, "permission card should render");
@@ -194,6 +197,81 @@ test("busy state toggles the send/stop buttons", async () => {
   assert.ok(document.querySelector("#send")!.classList.contains("hidden"));
   host({ type: "busy", busy: false });
   assert.ok(document.querySelector("#stop")!.classList.contains("hidden"));
+});
+
+test("links @file mentions to the editor, but not inside code", async () => {
+  host({
+    type: "item.add",
+    item: {
+      kind: "assistant",
+      id: "a2",
+      text: "Look at @src/agent.ts:10-12 and `@src/ignored.ts:1`.\n\n```ts\n@src/also-ignored.ts\n```",
+      streaming: false,
+      at: 6,
+    },
+  });
+  await tick();
+
+  const link = document.querySelector<HTMLAnchorElement>('.item-assistant a[href^="#file="]');
+  assert.ok(link, "the mention should become a link");
+  assert.equal(link!.textContent, "@src/agent.ts:10-12");
+  assert.equal(transcript.querySelectorAll('.item-assistant a[href^="#file="]').length, 1);
+
+  link!.click();
+  assert.deepEqual(posted.at(-1), {
+    type: "openFile",
+    path: "src/agent.ts",
+    line: 10,
+    endLine: 12,
+  });
+});
+
+test("context chip click opens the file range in the editor", async () => {
+  host({
+    type: "contexts",
+    contexts: [
+      {
+        id: "c2",
+        kind: "selection",
+        label: "a.ts:4-6",
+        detail: "src/a.ts:4-6",
+        path: "/ws/src/a.ts",
+        range: { start: 4, end: 6 },
+      },
+    ],
+  });
+  await tick();
+  const label = document.querySelector<HTMLElement>("#contexts .ctx-label");
+  assert.ok(label, "chip label should render");
+  label!.click();
+  assert.deepEqual(posted.at(-1), {
+    type: "openFile",
+    path: "/ws/src/a.ts",
+    line: 4,
+    endLine: 6,
+  });
+});
+
+test("tool card open-file button asks the host to reveal the file", async () => {
+  host({
+    type: "item.add",
+    item: {
+      kind: "tool",
+      id: "t2",
+      toolCallId: "call-2",
+      title: "Read src/b.ts",
+      toolKind: "read",
+      status: "completed",
+      diffs: [],
+      locations: [{ path: "/ws/src/b.ts", line: 7 }],
+      at: 7,
+    },
+  });
+  await tick();
+  const button = transcript.querySelector<HTMLButtonElement>('.item-tool [data-path="/ws/src/b.ts"]');
+  assert.ok(button, "location link should exist");
+  button!.click();
+  assert.deepEqual(posted.at(-1), { type: "openFile", path: "/ws/src/b.ts", line: 7 });
 });
 
 test("clearing removes the transcript", async () => {

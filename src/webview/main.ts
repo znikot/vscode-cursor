@@ -47,37 +47,69 @@ function escapeHtml(value: string): string {
     .replace(/'/g, "&#39;");
 }
 
+function icon(name: string, extra = ""): string {
+  return `<span class="codicon codicon-${escapeHtml(name)}${extra}" aria-hidden="true"></span>`;
+}
+
+/**
+ * Turn `@path/to/file.ts:12-20` mentions into links that open the file in the
+ * editor. Code spans/fences are left untouched.
+ */
+export function linkifyMentions(text: string): string {
+  const segments = text.split(/(```[\s\S]*?```|`[^`\n]*`)/g);
+  return segments
+    .map((segment) => {
+      if (segment.startsWith("`")) {
+        return segment;
+      }
+      return segment.replace(
+        /(^|[\s(<])@([A-Za-z0-9_.\-/\\]+\.[A-Za-z0-9]+)(?::(\d+)(?:-(\d+))?)?/g,
+        (_match, prefix: string, file: string, line?: string, endLine?: string) => {
+          const label = `@${file}${line ? `:${line}${endLine ? `-${endLine}` : ""}` : ""}`;
+          const params = new URLSearchParams({ file });
+          if (line) {
+            params.set("line", line);
+          }
+          if (endLine) {
+            params.set("endLine", endLine);
+          }
+          return `${prefix}[${label}](#file=${params.toString()})`;
+        },
+      );
+    })
+    .join("");
+}
+
 function renderMarkdown(text: string): string {
-  const html = marked.parse(text, { async: false }) as string;
+  const html = marked.parse(linkifyMentions(text), { async: false }) as string;
   return DOMPurify.sanitize(html, {
     FORBID_TAGS: ["style", "script", "iframe", "form", "input", "button"],
     FORBID_ATTR: ["style", "onerror", "onload"],
+    ALLOWED_URI_REGEXP: /^(?:(?:https?|mailto):|[^a-z]|[a-z+.-]+(?:[^a-z+.\-:]|$))/i,
   });
 }
 
-function icon(name: string): string {
-  return `<span class="codicon" aria-hidden="true">${escapeHtml(name)}</span>`;
-}
+const TOOL_ICONS: Record<string, string> = {
+  read: "book",
+  edit: "edit",
+  delete: "clear-all",
+  move: "arrow-right",
+  search: "search",
+  execute: "terminal",
+  think: "lightbulb",
+  fetch: "rss",
+  switch_mode: "sync",
+  other: "circle-filled",
+};
 
 function toolIcon(kind: string, status: string): string {
   if (status === "in_progress" || status === "pending") {
     return `<span class="spinner" aria-label="running"></span>`;
   }
   if (status === "failed") {
-    return `<span class="icon failed" aria-label="failed">✕</span>`;
+    return icon("error", " failed");
   }
-  const glyphs: Record<string, string> = {
-    read: "◍",
-    edit: "✎",
-    delete: "⌫",
-    move: "⇄",
-    search: "⌕",
-    execute: "❯",
-    think: "⋯",
-    fetch: "⇣",
-    other: "•",
-  };
-  return `<span class="icon done" aria-label="done">${glyphs[kind] ?? "•"}</span>`;
+  return icon(TOOL_ICONS[kind] ?? "circle-filled", " done");
 }
 
 function statusLabel(status: string): string {
@@ -93,6 +125,11 @@ function statusLabel(status: string): string {
     default:
       return status;
   }
+}
+
+function basename(filePath: string): string {
+  const parts = filePath.split(/[\\/]/).filter(Boolean);
+  return parts.slice(-2).join("/");
 }
 
 /* ------------------------------- rendering ------------------------------- */
@@ -115,7 +152,7 @@ function renderItem(item: ChatItem): HTMLElement {
     }
     case "assistant": {
       element.innerHTML = `
-        <div class="author">Cursor</div>
+        <div class="author">${icon("sparkle")}<span>Cursor</span></div>
         <div class="md"></div>`;
       updateAssistant(element, item);
       break;
@@ -130,13 +167,12 @@ function renderItem(item: ChatItem): HTMLElement {
       break;
     }
     case "tool": {
-      const summary = `
-        <summary>
+      element.innerHTML = `<details class="tool"><summary>
           ${toolIcon(item.toolKind, item.status)}
           <span class="tool-title">${escapeHtml(item.title)}</span>
           <span class="badge ${item.status}">${statusLabel(item.status)}</span>
-        </summary>`;
-      element.innerHTML = `<details class="tool">${summary}<div class="tool-body"></div></details>`;
+          <span class="tool-chevron"></span>
+        </summary><div class="tool-body"></div></details>`;
       updateTool(element, item);
       break;
     }
@@ -215,27 +251,24 @@ function updateTool(element: HTMLElement, item: Extract<ChatItem, { kind: "tool"
     summary.innerHTML = `
       ${toolIcon(item.toolKind, item.status)}
       <span class="tool-title">${escapeHtml(item.title)}</span>
-      <span class="badge ${item.status}">${statusLabel(item.status)}</span>`;
+      <span class="badge ${item.status}">${statusLabel(item.status)}</span>
+      <span class="tool-chevron"></span>`;
   }
   const body = element.querySelector<HTMLElement>(".tool-body");
   if (!body) {
     return;
   }
   const parts: string[] = [];
-  if (item.input) {
-    parts.push(`<div class="tool-section"><div class="tool-label">Input</div><pre>${escapeHtml(item.input)}</pre></div>`);
-  }
-  if (item.output) {
-    parts.push(`<div class="tool-section"><div class="tool-label">Output</div><pre>${escapeHtml(item.output)}</pre></div>`);
-  }
   if (item.diffs.length > 0) {
     parts.push(
       `<div class="tool-section"><div class="tool-label">Changes</div>${item.diffs
         .map(
           (diff, index) => `
           <div class="diff-row">
-            <span class="diff-path">${escapeHtml(diff.path.split(/[\\/]/).slice(-2).join("/"))}</span>
+            ${icon("diff")}
+            <span class="diff-path">${escapeHtml(basename(diff.path))}</span>
             <button class="link-btn" data-diff="${index}">Review diff</button>
+            <button class="link-btn" data-path="${escapeHtml(diff.path)}">Open file</button>
           </div>`,
         )
         .join("")}</div>`,
@@ -246,14 +279,20 @@ function updateTool(element: HTMLElement, item: Extract<ChatItem, { kind: "tool"
       `<div class="tool-section"><div class="tool-label">Files</div>${item.locations
         .map(
           (location) =>
-            `<button class="link-btn" data-path="${escapeHtml(location.path)}" data-line="${
-              location.line ?? ""
-            }">${escapeHtml(location.path.split(/[\\/]/).slice(-2).join("/"))}${
+            `<div class="diff-row">${icon("file")}<button class="link-btn" data-path="${escapeHtml(
+              location.path,
+            )}" data-line="${location.line ?? ""}">${escapeHtml(basename(location.path))}${
               location.line ? `:${location.line}` : ""
-            }</button>`,
+            }</button></div>`,
         )
         .join("")}</div>`,
     );
+  }
+  if (item.input) {
+    parts.push(`<div class="tool-section"><div class="tool-label">Input</div><pre>${escapeHtml(item.input)}</pre></div>`);
+  }
+  if (item.output) {
+    parts.push(`<div class="tool-section"><div class="tool-label">Output</div><pre>${escapeHtml(item.output)}</pre></div>`);
   }
   body.innerHTML = parts.join("");
 }
@@ -366,8 +405,20 @@ function renderContexts(next: ContextChip[]): void {
     const element = document.createElement("span");
     element.className = `chip ctx-chip kind-${chip.kind}`;
     element.title = chip.detail ?? chip.label;
-    element.innerHTML = `${escapeHtml(chip.label)}<button class="chip-remove" aria-label="Remove">×</button>`;
-    element.querySelector(".chip-remove")?.addEventListener("click", () => {
+    const chipIcon = chip.kind === "file" ? "file" : chip.kind === "diagnostics" ? "warning" : "edit";
+    element.innerHTML = `${icon(chipIcon)}<span class="ctx-label">${escapeHtml(chip.label)}</span><button class="chip-remove" aria-label="Remove">${icon("close")}</button>`;
+    element.querySelector(".ctx-label")?.addEventListener("click", () => {
+      if (!chip.path) {
+        return;
+      }
+      post({
+        type: "openFile",
+        path: chip.path,
+        ...(chip.range ? { line: chip.range.start, endLine: chip.range.end } : {}),
+      });
+    });
+    element.querySelector(".chip-remove")?.addEventListener("click", (event) => {
+      event.stopPropagation();
       post({ type: "removeContext", id: chip.id });
       contexts = contexts.filter((entry) => entry.id !== chip.id);
       renderContexts(contexts);
@@ -379,7 +430,6 @@ function renderContexts(next: ContextChip[]): void {
 function setBusy(next: boolean): void {
   sendButton.classList.toggle("hidden", next);
   stopButton.classList.toggle("hidden", !next);
-  input.disabled = false;
 }
 
 function showBanner(text: string | undefined, kind: "error" | "info" = "error"): void {
@@ -397,7 +447,7 @@ function renderSessions(sessions: { sessionId: string; title: string; updatedAt?
   sessionMenu.textContent = "";
   const newRow = document.createElement("button");
   newRow.className = "menu-row";
-  newRow.innerHTML = `${icon("+")} New session`;
+  newRow.innerHTML = `${icon("add")} New session`;
   newRow.addEventListener("click", () => {
     post({ type: "newSession" });
     sessionMenu.classList.add("hidden");
@@ -457,7 +507,7 @@ input.addEventListener("input", resizeInput);
 
 function resizeInput(): void {
   input.style.height = "auto";
-  input.style.height = `${Math.min(input.scrollHeight, 220)}px`;
+  input.style.height = `${Math.min(input.scrollHeight, 200)}px`;
 }
 
 modeSelect.addEventListener("change", () => post({ type: "setMode", modeId: modeSelect.value }));
@@ -506,6 +556,22 @@ transcript.addEventListener("click", (event) => {
   const anchor = target.closest<HTMLAnchorElement>("a[href]");
   if (anchor) {
     event.preventDefault();
+    const href = anchor.getAttribute("href") ?? "";
+    if (href.startsWith("#file=")) {
+      const params = new URLSearchParams(href.slice("#file=".length));
+      const file = params.get("file");
+      if (file) {
+        const line = params.get("line");
+        const endLine = params.get("endLine");
+        post({
+          type: "openFile",
+          path: file,
+          ...(line ? { line: Number(line) } : {}),
+          ...(endLine ? { endLine: Number(endLine) } : {}),
+        });
+      }
+      return;
+    }
     post({ type: "openLink", href: anchor.href });
   }
 });

@@ -220,7 +220,7 @@ test("Cursor Agent chat end-to-end over ACP", async (t) => {
     assert.ok(editTool, "edit tool call should be present");
     webview.send({ type: "openDiff", toolId: editTool.id, index: 0 });
     await waitFor(() => state.diffs.length > 0, "diff to open");
-    assert.match(state.diffs[0]!.title, /agent proposal/);
+    assert.match(state.diffs[0]!.title, /Cursor Agent/);
   });
 
   await t.test("switches mode and model", async () => {

@@ -1,24 +1,23 @@
 # Changelog
 
-## 0.2.0
-
-Rewritten from a terminal wrapper into a native ACP (Agent Client Protocol) client — the same integration model
-Zed uses for Cursor.
-
-- **Sidebar chat + editor panel** backed by `cursor-agent acp` over JSON-RPC 2.0 on stdio.
-- Streaming transcript: agent Markdown, collapsible reasoning, tool call cards with input/output/file links,
-  plans, notices.
-- Inline **permission cards** (`allow once`/`always`/`reject`), with optional `autoApprove` policy.
-- **Diff review** for `edit` tool calls in the native diff editor.
-- Mode (`agent`/`plan`/`ask`) and model pickers; `session/set_mode` + `session/set_model`.
-- Session list/create/load, optional restore of the last session per workspace, transcript replay on load.
-- Context attachments: selection, active file as `resource_link`, diagnostics, removable chips.
-- Client-side fs and terminal implementations (`fs/read_text_file`, `fs/write_text_file`, `terminal/*`).
-- Cancellation through `session/cancel`, with pending permissions answered `cancelled` per the spec.
-- Kept as an escape hatch: `Open Agent TUI in Terminal` plus a `Cursor Agent` terminal profile.
-- Tests: unit arg-builder checks and an end-to-end suite against a fake ACP agent.
-
 ## 0.1.0
 
-- Initial release: right-side interactive `cursor-agent` terminal, selection hand-off, streaming `--print` runs,
-  session/resume/interrupt commands and a status bar.
+Cursor's agent inside VS Code as an **Agent Client Protocol (ACP)** client — the same integration model Zed
+uses for Cursor — instead of a CLI embedded in a terminal.
+
+- **Secondary Side Bar chat** (`viewsContainers.secondarySidebar`, VS Code 1.106+): sits next to Copilot Chat
+  on the right, plus `Cursor Agent: Open Chat in Editor` for an editor tab. Both share one session.
+- **ACP transport**: `cursor-agent acp` over JSON-RPC 2.0 on newline-delimited stdio; initialize, session
+  new/load/list, prompt, cancel, set_mode, set_model, plus client-side `fs/*` and `terminal/*` servers.
+- Streaming transcript: agent Markdown, collapsible reasoning, tool call cards, plans and notices.
+- **Editor-linked files**: `@file:line` mentions and tool call locations open the real editor at that range,
+  `edit` tool diffs open the native diff editor against the file on disk, and attached-context chips jump to
+  their source selection.
+- **Permission prompts** inline in the transcript (`allow once`/`always`/`reject`), with an optional
+  `autoApprove` policy for read-only or all tools. Cancellation answers pending permissions with `cancelled`.
+- Mode (`agent`/`plan`/`ask`) and model pickers; sessions list/restore; last session per workspace.
+- Context attachments: selection, active file as an ACP `resource_link`, diagnostics, removable chips.
+- **Copilot-consistent UI**: VS Code chat theme variables (`--vscode-chat-*`), the official codicon icon font,
+  flat bordered rows and the standard dropdown/input/button components — no custom palette.
+- Escape hatch retained: `Cursor Agent: Open Agent TUI in Terminal` and a `Cursor Agent` terminal profile.
+- Tests: ACP end-to-end against a fake agent, jsdom rendering of the real webview bundle, arg-builder units.
