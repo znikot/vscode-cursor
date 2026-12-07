@@ -1,0 +1,212 @@
+/**
+ * Transcript model. Pure data + reducers so streaming updates stay testable
+ * without a VS Code dependency.
+ */
+
+export interface ContextChip {
+  id: string;
+  kind: "selection" | "file" | "diagnostics" | "image";
+  label: string;
+  detail?: string;
+  /** Absolute path, when the chip points at a workspace file. */
+  path?: string;
+  range?: { start: number; end: number };
+  language?: string;
+  text?: string;
+}
+
+export type ChatItem =
+  | UserItem
+  | AssistantItem
+  | ThinkingItem
+  | ToolItem
+  | PlanItem
+  | NoticeItem
+  | PermissionItem;
+
+export interface UserItem {
+  kind: "user";
+  id: string;
+  text: string;
+  contexts: { label: string; detail?: string }[];
+  at: number;
+}
+
+export interface AssistantItem {
+  kind: "assistant";
+  id: string;
+  text: string;
+  streaming: boolean;
+  at: number;
+}
+
+export interface ThinkingItem {
+  kind: "thinking";
+  id: string;
+  text: string;
+  streaming: boolean;
+  at: number;
+}
+
+export interface ToolDiff {
+  path: string;
+  oldText?: string;
+  newText: string;
+}
+
+export interface ToolItem {
+  kind: "tool";
+  id: string;
+  toolCallId: string;
+  title: string;
+  name?: string;
+  toolKind: string;
+  status: "pending" | "in_progress" | "completed" | "failed";
+  input?: string;
+  output?: string;
+  diffs: ToolDiff[];
+  locations: { path: string; line?: number }[];
+  at: number;
+}
+
+export interface PlanItem {
+  kind: "plan";
+  id: string;
+  entries: { content: string; priority: string; status: string }[];
+  at: number;
+}
+
+export interface NoticeItem {
+  kind: "notice";
+  id: string;
+  level: "info" | "warn" | "error";
+  text: string;
+  at: number;
+}
+
+export interface PermissionItem {
+  kind: "permission";
+  id: string;
+  title: string;
+  toolKind?: string;
+  detail?: string;
+  options: { optionId: string; name: string; kind: string }[];
+  resolved?: { optionId: string; label: string };
+  at: number;
+}
+
+let counter = 0;
+
+export function nextItemId(prefix = "item"): string {
+  counter += 1;
+  return `${prefix}-${Date.now().toString(36)}-${counter}`;
+}
+
+function truncate(value: string, max = 20_000): string {
+  return value.length <= max ? value : `${value.slice(0, max)}\n… (${value.length - max} more characters)`;
+}
+
+export function stringifyInput(value: unknown): string | undefined {
+  if (value === undefined || value === null) {
+    return undefined;
+  }
+  if (typeof value === "string") {
+    return truncate(value);
+  }
+  try {
+    return truncate(JSON.stringify(value, null, 2));
+  } catch {
+    return undefined;
+  }
+}
+
+/** Turn a tool's raw output into displayable text (stdout, file content, …). */
+export function formatToolOutput(value: unknown): string | undefined {
+  if (value === undefined || value === null) {
+    return undefined;
+  }
+  if (typeof value === "string") {
+    return truncate(value);
+  }
+  if (Array.isArray(value)) {
+    const parts = value
+      .map((entry) => (typeof entry === "string" ? entry : formatToolOutput(entry)))
+      .filter((entry): entry is string => Boolean(entry));
+    return parts.length > 0 ? parts.join("\n") : undefined;
+  }
+  if (typeof value === "object") {
+    const record = value as Record<string, unknown>;
+    for (const key of ["content", "stdout", "text", "output", "message"]) {
+      const candidate = record[key];
+      if (typeof candidate === "string" && candidate.length > 0) {
+        const stderr = typeof record.stderr === "string" ? record.stderr : "";
+        return truncate(stderr ? `${candidate}\n${stderr}` : candidate);
+      }
+    }
+    return stringifyInput(value);
+  }
+  return String(value);
+}
+
+/**
+ * Apply a `tool_call_update` onto an existing tool item, keeping fields that
+ * the update omits (ACP only sends changed fields).
+ */
+export function applyToolPatch(
+  item: ToolItem,
+  update: {
+    title?: string | null;
+    name?: string | null;
+    kind?: string | null;
+    status?: string | null;
+    rawInput?: unknown;
+    rawOutput?: unknown;
+    content?: unknown[] | null;
+    locations?: { path: string; line?: number | null }[] | null;
+  },
+): ToolItem {
+  const next: ToolItem = { ...item };
+  if (update.title) {
+    next.title = update.title;
+  }
+  if (update.name) {
+    next.name = update.name;
+  }
+  if (update.kind) {
+    next.toolKind = update.kind;
+  }
+  if (update.status) {
+    next.status = update.status as ToolItem["status"];
+  }
+  if (update.rawInput !== undefined) {
+    next.input = stringifyInput(update.rawInput);
+  }
+  if (update.rawOutput !== undefined) {
+    next.output = formatToolOutput(update.rawOutput);
+  }
+  if (update.content && update.content.length > 0) {
+    const diffs: ToolDiff[] = [];
+    const texts: string[] = [];
+    for (const entry of update.content) {
+      const block = entry as { type?: string; content?: { type?: string; text?: string }; path?: string; oldText?: string; newText?: string };
+      if (block.type === "diff" && typeof block.path === "string" && typeof block.newText === "string") {
+        diffs.push({ path: block.path, oldText: block.oldText ?? undefined, newText: block.newText });
+      } else if (block.type === "content" && block.content?.type === "text" && block.content.text) {
+        texts.push(block.content.text);
+      }
+    }
+    if (diffs.length > 0) {
+      next.diffs = diffs;
+    }
+    if (texts.length > 0) {
+      next.output = truncate(texts.join("\n"));
+    }
+  }
+  if (update.locations) {
+    next.locations = update.locations.map((location) => ({
+      path: location.path,
+      ...(location.line ? { line: location.line } : {}),
+    }));
+  }
+  return next;
+}

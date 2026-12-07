@@ -1,8 +1,8 @@
 {
   "name": "cursor-agent-cli",
-  "displayName": "Cursor Agent CLI",
-  "description": "Bring the cursor-agent CLI into VS Code: a right-side interactive agent terminal, one-click selection hand-off and streaming headless runs.",
-  "version": "0.1.0",
+  "displayName": "Cursor Agent",
+  "description": "Cursor's coding agent inside VS Code: a native side-panel chat powered by the official cursor-agent CLI over the Agent Client Protocol (ACP).",
+  "version": "0.2.0",
   "publisher": "znikot",
   "license": "MIT",
   "repository": {
@@ -21,129 +21,169 @@
     "cursor",
     "cursor-agent",
     "agent",
+    "acp",
+    "chat",
     "ai",
-    "terminal",
     "cli"
   ],
   "icon": "media/icon.png",
   "main": "./dist/extension.js",
   "activationEvents": [],
   "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "cursorAgent",
+          "title": "Cursor Agent",
+          "icon": "media/agent.svg"
+        }
+      ]
+    },
+    "views": {
+      "cursorAgent": [
+        {
+          "type": "webview",
+          "id": "cursorAgent.chat",
+          "name": "Chat"
+        }
+      ]
+    },
     "commands": [
       {
-        "command": "cursorAgent.open",
-        "title": "Open Agent Terminal",
+        "command": "cursorAgent.openChat",
+        "title": "Open Chat",
         "category": "Cursor Agent",
-        "icon": "$(sparkle)"
-      },
-      {
-        "command": "cursorAgent.openInPanel",
-        "title": "Open Agent Terminal in Panel",
-        "category": "Cursor Agent"
-      },
-      {
-        "command": "cursorAgent.openInFolder",
-        "title": "Open Agent Terminal in Folder…",
-        "category": "Cursor Agent"
+        "icon": "$(comment-discussion)"
       },
       {
         "command": "cursorAgent.newSession",
-        "title": "New Agent Session",
-        "category": "Cursor Agent"
+        "title": "New Session",
+        "category": "Cursor Agent",
+        "icon": "$(add)"
       },
       {
         "command": "cursorAgent.resumeSession",
-        "title": "Resume Agent Session…",
+        "title": "Resume Session…",
+        "category": "Cursor Agent",
+        "icon": "$(history)"
+      },
+      {
+        "command": "cursorAgent.attachSelection",
+        "title": "Attach Selection to Chat",
         "category": "Cursor Agent"
       },
       {
-        "command": "cursorAgent.sendSelection",
-        "title": "Send Selection to Agent",
+        "command": "cursorAgent.attachFile",
+        "title": "Attach File to Chat",
         "category": "Cursor Agent"
       },
       {
-        "command": "cursorAgent.sendFile",
-        "title": "Send File Reference to Agent",
+        "command": "cursorAgent.attachDiagnostics",
+        "title": "Attach Diagnostics to Chat",
         "category": "Cursor Agent"
       },
       {
-        "command": "cursorAgent.interrupt",
-        "title": "Interrupt Agent",
-        "category": "Cursor Agent"
+        "command": "cursorAgent.cancel",
+        "title": "Stop Agent",
+        "category": "Cursor Agent",
+        "icon": "$(debug-stop)"
       },
       {
-        "command": "cursorAgent.restart",
-        "title": "Restart Agent Terminal",
-        "category": "Cursor Agent"
+        "command": "cursorAgent.openInEditor",
+        "title": "Open Chat in Editor",
+        "category": "Cursor Agent",
+        "icon": "$(open-preview)"
       },
       {
-        "command": "cursorAgent.runPrompt",
-        "title": "Run Prompt (Headless, Streams Output)",
-        "category": "Cursor Agent"
-      },
-      {
-        "command": "cursorAgent.cancelHeadless",
-        "title": "Cancel Headless Run",
-        "category": "Cursor Agent"
-      },
-      {
-        "command": "cursorAgent.showOutput",
-        "title": "Show Agent Output Channel",
-        "category": "Cursor Agent"
+        "command": "cursorAgent.openTerminal",
+        "title": "Open Agent TUI in Terminal",
+        "category": "Cursor Agent",
+        "icon": "$(terminal)"
       },
       {
         "command": "cursorAgent.checkCli",
         "title": "Check cursor-agent CLI Installation",
         "category": "Cursor Agent"
+      },
+      {
+        "command": "cursorAgent.showLog",
+        "title": "Show Agent Log",
+        "category": "Cursor Agent",
+        "icon": "$(output)"
+      },
+      {
+        "command": "cursorAgent.openSettings",
+        "title": "Open Settings",
+        "category": "Cursor Agent",
+        "icon": "$(gear)"
       }
     ],
     "menus": {
+      "view/title": [
+        {
+          "command": "cursorAgent.newSession",
+          "when": "view == cursorAgent.chat",
+          "group": "navigation@1"
+        },
+        {
+          "command": "cursorAgent.resumeSession",
+          "when": "view == cursorAgent.chat",
+          "group": "navigation@2"
+        },
+        {
+          "command": "cursorAgent.openInEditor",
+          "when": "view == cursorAgent.chat",
+          "group": "navigation@3"
+        },
+        {
+          "command": "cursorAgent.cancel",
+          "when": "view == cursorAgent.chat && cursorAgent.busy",
+          "group": "navigation@4"
+        }
+      ],
       "editor/context": [
         {
-          "command": "cursorAgent.sendSelection",
+          "command": "cursorAgent.attachSelection",
           "when": "editorHasSelection",
           "group": "cursorAgent@1"
         },
         {
-          "command": "cursorAgent.sendFile",
+          "command": "cursorAgent.attachFile",
           "group": "cursorAgent@2"
         }
       ],
       "explorer/context": [
         {
-          "command": "cursorAgent.sendFile",
+          "command": "cursorAgent.attachFile",
           "group": "cursorAgent@1"
         }
       ],
       "commandPalette": [
         {
-          "command": "cursorAgent.sendSelection",
+          "command": "cursorAgent.attachSelection",
           "when": "editorHasSelection"
-        }
-      ],
-      "terminal/title/context": [
+        },
         {
-          "command": "cursorAgent.restart",
-          "when": "terminalFocus"
+          "command": "cursorAgent.attachDiagnostics"
         }
       ]
     },
     "keybindings": [
       {
-        "command": "cursorAgent.sendSelection",
-        "key": "cmd+alt+enter",
-        "mac": "cmd+alt+enter",
-        "win": "ctrl+alt+enter",
-        "linux": "ctrl+alt+enter",
+        "command": "cursorAgent.attachSelection",
+        "key": "cmd+alt+a",
+        "mac": "cmd+alt+a",
+        "win": "ctrl+alt+a",
+        "linux": "ctrl+alt+a",
         "when": "editorHasSelection"
       },
       {
-        "command": "cursorAgent.interrupt",
+        "command": "cursorAgent.cancel",
         "key": "cmd+alt+.",
         "mac": "cmd+alt+.",
         "win": "ctrl+alt+.",
         "linux": "ctrl+alt+.",
-        "when": "cursorAgent.active"
+        "when": "cursorAgent.busy"
       }
     ],
     "terminal": {
@@ -156,12 +196,22 @@
       ]
     },
     "configuration": {
-      "title": "Cursor Agent CLI",
+      "title": "Cursor Agent",
       "properties": {
         "cursorAgent.executable": {
           "type": "string",
           "default": "cursor-agent",
-          "markdownDescription": "Path to the `cursor-agent` executable. Leave the default if it is on your `PATH`."
+          "markdownDescription": "Path to the `cursor-agent` executable. Leave the default if it is on `PATH`."
+        },
+        "cursorAgent.acpArgs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [
+            "acp"
+          ],
+          "markdownDescription": "Arguments used to start the CLI in ACP server mode."
         },
         "cursorAgent.extraArgs": {
           "type": "array",
@@ -169,7 +219,7 @@
             "type": "string"
           },
           "default": [],
-          "markdownDescription": "Extra arguments appended to every agent launch, e.g. `--model gpt-5` or `--sandbox enabled`."
+          "markdownDescription": "Extra arguments for the terminal (TUI) command only."
         },
         "cursorAgent.defaultMode": {
           "type": "string",
@@ -179,62 +229,37 @@
             "ask"
           ],
           "default": "agent",
-          "markdownDescription": "Default execution mode. `plan` and `ask` are read-only."
+          "markdownDescription": "Mode used for new sessions. `plan` and `ask` are read-only."
         },
         "cursorAgent.model": {
           "type": "string",
           "default": "",
-          "markdownDescription": "Model passed via `--model` (e.g. `sonnet-4-thinking`). Empty means the CLI default."
+          "markdownDescription": "Model ID used for new sessions (see `cursor-agent models`). Empty means the CLI default."
         },
-        "cursorAgent.force": {
-          "type": "boolean",
-          "default": false,
-          "markdownDescription": "Pass `--force`, letting the agent run commands without asking. Use with care."
-        },
-        "cursorAgent.autoReview": {
-          "type": "boolean",
-          "default": false,
-          "markdownDescription": "Pass `--auto-review` so safe tool calls are auto-approved."
-        },
-        "cursorAgent.sandbox": {
-          "type": "string",
-          "enum": [
-            "auto",
-            "enabled",
-            "disabled"
-          ],
-          "default": "auto",
-          "markdownDescription": "Sandbox mode passed to the CLI. `auto` leaves the decision to the CLI config."
-        },
-        "cursorAgent.trustWorkspace": {
-          "type": "boolean",
-          "default": false,
-          "markdownDescription": "Pass `--trust` to skip the CLI's workspace trust prompt for the opened folder."
-        },
-        "cursorAgent.approveMcps": {
-          "type": "boolean",
-          "default": false,
-          "markdownDescription": "Pass `--approve-mcps` to auto-approve MCP servers."
-        },
-        "cursorAgent.terminalLocation": {
-          "type": "string",
-          "enum": [
-            "editorSide",
-            "editorTab",
-            "panel"
-          ],
-          "default": "editorSide",
-          "markdownDescription": "Where the interactive agent opens. `editorSide` opens an editor terminal and moves it to the right-hand group."
-        },
-        "cursorAgent.autoSubmitSelection": {
+        "cursorAgent.autoConnect": {
           "type": "boolean",
           "default": true,
-          "markdownDescription": "Submit the prompt immediately after sending a selection, instead of leaving it in the input box for editing."
+          "markdownDescription": "Start the agent as soon as the chat panel opens."
         },
-        "cursorAgent.bracketedPaste": {
+        "cursorAgent.restoreLastSession": {
           "type": "boolean",
           "default": true,
-          "markdownDescription": "Wrap multi-line prompts in bracketed-paste escape sequences so the TUI treats them as one paste."
+          "markdownDescription": "Reload the last session of this workspace when the chat panel opens."
+        },
+        "cursorAgent.autoApprove": {
+          "type": "string",
+          "enum": [
+            "never",
+            "readOnly",
+            "always"
+          ],
+          "default": "never",
+          "markdownDescription": "Automatically answer permission requests. `readOnly` auto-allows read/search/fetch tools only."
+        },
+        "cursorAgent.maxContextChars": {
+          "type": "number",
+          "default": 60000,
+          "markdownDescription": "Maximum characters attached per selection or file context."
         },
         "cursorAgent.env": {
           "type": "object",
@@ -244,14 +269,30 @@
           "default": {},
           "markdownDescription": "Extra environment variables for the agent process (e.g. `CURSOR_API_KEY`)."
         },
-        "cursorAgent.headlessOutputFormat": {
+        "cursorAgent.terminalLocation": {
           "type": "string",
           "enum": [
-            "text",
-            "stream-json"
+            "editorSide",
+            "editorTab",
+            "panel"
           ],
-          "default": "stream-json",
-          "markdownDescription": "Output format for headless runs. `stream-json` gives structured thinking/tool/result events."
+          "default": "panel",
+          "markdownDescription": "Where the TUI terminal opens."
+        },
+        "cursorAgent.autoSubmitSelection": {
+          "type": "boolean",
+          "default": false,
+          "markdownDescription": "Submit attached selections immediately in the TUI terminal command. The chat panel always stages attachments."
+        },
+        "cursorAgent.bracketedPaste": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "Wrap multi-line prompts in bracketed-paste sequences for the TUI terminal command."
+        },
+        "cursorAgent.force": {
+          "type": "boolean",
+          "default": false,
+          "markdownDescription": "Pass `--force` to the TUI terminal command. Does not affect the chat panel."
         }
       }
     }
@@ -259,16 +300,21 @@
   "scripts": {
     "compile": "node esbuild.mjs",
     "watch": "node esbuild.mjs --watch",
-    "typecheck": "tsc --noEmit",
-    "lint": "tsc --noEmit",
+    "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.webview.json",
     "test": "npm run compile && node --test test/*.test.ts",
     "package": "npm run compile && npx --yes @vscode/vsce package --no-dependencies",
     "vscode:prepublish": "npm run compile"
   },
+  "dependencies": {
+    "dompurify": "^3.5.1",
+    "marked": "^18.4.0"
+  },
   "devDependencies": {
+    "@types/jsdom": "^30.0.0",
     "@types/node": "^22.10.2",
     "@types/vscode": "^1.90.0",
     "esbuild": "^0.24.0",
+    "jsdom": "^31.0.1",
     "typescript": "^5.7.2"
   }
 }

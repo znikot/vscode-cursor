@@ -1,13 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import {
-  buildAgentArgs,
-  buildPrintArgs,
-  buildSelectionPrompt,
-  formatCommandLine,
-  parseVersion,
-  quoteArg,
-} from "../src/agentArgs.ts";
+import { buildAgentArgs, formatCommandLine, parseVersion, quoteArg } from "../src/agentArgs.ts";
 
 test("buildAgentArgs emits nothing for defaults", () => {
   assert.deepEqual(buildAgentArgs(), []);
@@ -43,41 +36,6 @@ test("buildAgentArgs handles resume and continue", () => {
   assert.deepEqual(buildAgentArgs({ resume: "abc-123" }), ["--resume", "abc-123"]);
   assert.deepEqual(buildAgentArgs({ continueSession: true }), ["--continue"]);
   assert.deepEqual(buildAgentArgs({ resume: "" }), []);
-});
-
-test("buildPrintArgs adds print mode and output format", () => {
-  assert.deepEqual(buildPrintArgs({ prompt: "hi" }), [
-    "--print",
-    "--output-format",
-    "stream-json",
-    "--stream-partial-output",
-    "hi",
-  ]);
-  assert.deepEqual(buildPrintArgs({ prompt: "hi" }, "text"), ["--print", "--output-format", "text", "hi"]);
-  assert.throws(() => buildPrintArgs({}), /prompt is required/);
-});
-
-test("buildSelectionPrompt includes a file mention and fenced code", () => {
-  const prompt = buildSelectionPrompt({
-    relativePath: "src\\foo.ts",
-    startLine: 3,
-    endLine: 8,
-    languageId: "typescript",
-    text: "const a = 1;",
-  });
-  assert.match(prompt, /@src\/foo\.ts:3-8/);
-  assert.match(prompt, /```typescript\nconst a = 1;\n```/);
-});
-
-test("buildSelectionPrompt handles single lines and instructions", () => {
-  const prompt = buildSelectionPrompt({
-    relativePath: "a.ts",
-    startLine: 7,
-    endLine: 7,
-    text: "x",
-    instruction: "Explain this",
-  });
-  assert.ok(prompt.startsWith("Explain this\n\n@a.ts:7"));
 });
 
 test("quoteArg and formatCommandLine produce readable commands", () => {

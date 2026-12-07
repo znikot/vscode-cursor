@@ -5,7 +5,6 @@
 
 export type AgentMode = "agent" | "plan" | "ask";
 export type SandboxMode = "auto" | "enabled" | "disabled";
-export type OutputFormat = "text" | "stream-json";
 
 export interface AgentLaunchOptions {
   /** Extra raw arguments, appended before the positional prompt. */
@@ -78,46 +77,6 @@ export function buildAgentArgs(options: AgentLaunchOptions = {}): string[] {
     out.push(prompt);
   }
   return out;
-}
-
-/** Headless launch arguments: `--print` plus the requested output format. */
-export function buildPrintArgs(
-  options: AgentLaunchOptions = {},
-  outputFormat: OutputFormat = "stream-json",
-): string[] {
-  const args = ["--print", "--output-format", outputFormat];
-  if (outputFormat === "stream-json") {
-    args.push("--stream-partial-output");
-  }
-  if (!options.prompt) {
-    throw new Error("A prompt is required for headless runs.");
-  }
-  return [...args, ...buildAgentArgs(options)];
-}
-
-/**
- * Build a prompt that references a selection. Paths use forward slashes and
- * `@file` syntax, which the CLI maps to a file mention.
- */
-export function buildSelectionPrompt(params: {
-  relativePath: string;
-  startLine: number;
-  endLine: number;
-  languageId?: string;
-  text: string;
-  instruction?: string;
-}): string {
-  const path = params.relativePath.replace(/\\/g, "/");
-  const location =
-    params.startLine === params.endLine
-      ? `${path}:${params.startLine}`
-      : `${path}:${params.startLine}-${params.endLine}`;
-  const instruction = params.instruction?.trim() ?? "";
-  const language = params.languageId ? params.languageId : "";
-
-  const header = instruction.length > 0 ? `${instruction}\n\n` : "";
-  const fence = "```";
-  return `${header}@${location}\n\n${fence}${language}\n${params.text}\n${fence}`;
 }
 
 /** Quote an argument for display in a shell-ish command line. */

@@ -6,7 +6,9 @@ scripts/**
 out/**
 node_modules/**
 tsconfig.json
+tsconfig.webview.json
 esbuild.mjs
 .gitignore
 **/*.map
 **/*.ts
+package-lock.json
