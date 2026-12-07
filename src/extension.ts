@@ -101,7 +101,7 @@ async function checkCli(notify: boolean): Promise<void> {
   const config = getConfig();
   const cwd = workspaceCwd() ?? process.cwd();
   try {
-    const { stdout, stderr } = await execFileAsync(config.executable, ["--version"], { timeout: 20_000, cwd });
+    const { stdout, stderr } = await execFileAsync(config.executable, ["--version"], { timeout: 10_000, cwd });
     const version = parseVersion(`${stdout}\n${stderr}`) ?? stdout.trim();
     log.info(`cursor-agent ${version} found at ${config.executable}`);
     if (notify) {

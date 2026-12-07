@@ -432,16 +432,42 @@ function setBusy(next: boolean): void {
   stopButton.classList.toggle("hidden", !next);
 }
 
-function showBanner(text: string | undefined, kind: "error" | "info" = "error"): void {
+function hideBanner(): void {
+  banner.classList.add("hidden");
+  banner.className = "banner hidden";
+  banner.textContent = "";
+}
+
+function showBanner(text: string | undefined, kind: "error" | "info" = "info"): void {
   if (!text) {
-    banner.classList.add("hidden");
-    banner.textContent = "";
+    hideBanner();
     return;
   }
   banner.classList.remove("hidden");
   banner.className = `banner ${kind}`;
   banner.textContent = text;
 }
+
+/** Error banner with recovery actions, mirroring the chat UI's error rows. */
+function showError(text: string): void {
+  banner.classList.remove("hidden");
+  banner.className = "banner error";
+  banner.innerHTML = `<span class="banner-text">${escapeHtml(text)}</span>
+    <span class="banner-actions">
+      <button class="link-btn" data-banner-action="retry">Retry</button>
+      <button class="link-btn" data-banner-action="log">Show Log</button>
+    </span>`;
+}
+
+banner.addEventListener("click", (event) => {
+  const action = (event.target as HTMLElement).closest<HTMLElement>("[data-banner-action]")?.dataset.bannerAction;
+  if (action === "retry") {
+    hideBanner();
+    post({ type: "retry" });
+  } else if (action === "log") {
+    post({ type: "showLog" });
+  }
+});
 
 function renderSessions(sessions: { sessionId: string; title: string; updatedAt?: string }[]): void {
   sessionMenu.textContent = "";
@@ -576,8 +602,27 @@ transcript.addEventListener("click", (event) => {
   }
 });
 
+window.addEventListener("error", (event) => {
+  post({ type: "webviewError", message: event.message, detail: String(event.error?.stack ?? "") });
+});
+
+window.addEventListener("unhandledrejection", (event) => {
+  post({ type: "webviewError", message: String(event.reason), detail: "" });
+});
+
 window.addEventListener("message", (event: MessageEvent<HostMessage>) => {
-  const message = event.data;
+  try {
+    handleHostMessage(event.data);
+  } catch (error) {
+    post({
+      type: "webviewError",
+      message: `failed to handle ${event.data?.type}: ${String(error)}`,
+      detail: error instanceof Error ? (error.stack ?? "") : "",
+    });
+  }
+});
+
+function handleHostMessage(message: HostMessage): void {
   switch (message.type) {
     case "state": {
       const state = message.state;
@@ -586,9 +631,12 @@ window.addEventListener("message", (event: MessageEvent<HostMessage>) => {
       setTranscript(state.items);
       setBusy(state.busy);
       renderSessions(state.sessions);
-      showBanner(state.error);
-      if (state.connecting) {
-        showBanner("Starting cursor-agent…", "info");
+      if (state.error) {
+        showError(state.error);
+      } else if (state.connecting) {
+        showBanner("Starting cursor-agent…");
+      } else {
+        hideBanner();
       }
       break;
     }
@@ -636,16 +684,20 @@ window.addEventListener("message", (event: MessageEvent<HostMessage>) => {
       renderSessions(message.sessions);
       break;
     case "notice":
-      showBanner(message.text, message.level === "error" ? "error" : "info");
+      if (message.level === "error") {
+        showError(message.text);
+      } else {
+        showBanner(message.text, "info");
+      }
       break;
     case "error":
-      showBanner(message.text);
+      showError(message.text);
       break;
     case "cleared":
       setTranscript([]);
       break;
   }
-});
+}
 
 post({ type: "ready" });
 setBusy(false);

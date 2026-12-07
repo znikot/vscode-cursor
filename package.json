@@ -258,6 +258,11 @@
           "default": "never",
           "markdownDescription": "Automatically answer permission requests. `readOnly` auto-allows read/search/fetch tools only."
         },
+        "cursorAgent.trustWorkspace": {
+          "type": "boolean",
+          "default": false,
+          "markdownDescription": "Pass `--trust` to `cursor-agent acp`. The CLI refuses (and appears to hang) in folders it has not trusted yet."
+        },
         "cursorAgent.maxContextChars": {
           "type": "number",
           "default": 60000,

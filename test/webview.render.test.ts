@@ -274,6 +274,40 @@ test("tool card open-file button asks the host to reveal the file", async () => 
   assert.deepEqual(posted.at(-1), { type: "openFile", path: "/ws/src/b.ts", line: 7 });
 });
 
+test("error state shows retry and log actions", async () => {
+  host({
+    type: "state",
+    state: {
+      session: { ...emptySession, connected: false },
+      items: [],
+      busy: false,
+      contexts: [],
+      sessions: [],
+      connecting: false,
+      error: "cursor-agent did not respond.",
+    },
+  });
+  await tick();
+
+  const errorBanner = document.querySelector("#banner.banner.error");
+  assert.ok(errorBanner, "error banner should render");
+  assert.match(errorBanner!.textContent ?? "", /did not respond/);
+
+  errorBanner!.querySelector<HTMLButtonElement>('[data-banner-action="log"]')!.click();
+  assert.deepEqual(posted.at(-1), { type: "showLog" });
+
+  errorBanner!.querySelector<HTMLButtonElement>('[data-banner-action="retry"]')!.click();
+  assert.deepEqual(posted.at(-1), { type: "retry" });
+  assert.ok(document.querySelector("#banner")!.classList.contains("hidden"), "banner hides on retry");
+
+  host({
+    type: "state",
+    state: { ...emptySession, items: [], busy: false, contexts: [], sessions: [], connecting: false },
+  });
+  await tick();
+  assert.ok(document.querySelector("#banner")!.classList.contains("hidden"), "banner clears once connected");
+});
+
 test("clearing removes the transcript", async () => {
   host({ type: "cleared" });
   assert.equal(transcript.children.length, 0);

@@ -32,7 +32,7 @@ import {
 import type { HostMessage, SessionEntry, SessionSummary, ViewState, WebviewMessage } from "./protocol.ts";
 import { chipToPromptSection, diagnosticsChip, fileChip, selectionChip } from "./context.ts";
 
-type Sink = (message: HostMessage) => void;
+type Sink = (message: HostMessage) => void | PromiseLike<boolean>;
 
 const READ_ONLY_KINDS = new Set(["read", "search", "fetch", "think"]);
 
@@ -114,7 +114,12 @@ export class ChatController implements vscode.Disposable {
   private post(message: HostMessage): void {
     for (const sink of this.sinks) {
       try {
-        sink(message);
+        const result = sink(message) as unknown;
+        if (result && typeof (result as { then?: unknown }).then === "function") {
+          (result as Promise<unknown>).then(undefined, (error: unknown) =>
+            this.log.warn(`webview post failed for ${message.type}: ${String(error)}`),
+          );
+        }
       } catch (error) {
         this.log.warn(`chat sink failed: ${String(error)}`);
       }
@@ -164,8 +169,35 @@ export class ChatController implements vscode.Disposable {
     this.error = undefined;
     this.postState();
     this.post({ type: "session", session: this.sessionSummary() });
+    this.post({ type: "notice", level: "info", text: "Starting cursor-agent…" });
+
+    // Keep the UI honest when the CLI is slow or wedged: report progress, then
+    // give up with a retryable error instead of spinning forever.
+    const slowTimer = setTimeout(() => {
+      if (this.connecting) {
+        this.post({
+          type: "notice",
+          level: "warn",
+          text: "Still waiting for cursor-agent. Check Output → Cursor Agent for details.",
+        });
+      }
+    }, 20_000);
+    const giveUpTimer = setTimeout(() => {
+      if (!this.connecting) {
+        return;
+      }
+      this.log.error("cursor-agent did not respond within 180s; giving up on this attempt");
+      this.disposeClient();
+      this.connecting = false;
+      this.fail(
+        "cursor-agent did not respond. Run `cursor-agent login` if you are not signed in, then retry. See Output → Cursor Agent.",
+      );
+      this.postState();
+    }, 180_000);
 
     this.connectPromise = this.connect().finally(() => {
+      clearTimeout(slowTimer);
+      clearTimeout(giveUpTimer);
       this.connecting = false;
       this.connectPromise = undefined;
       this.postState();
@@ -181,13 +213,22 @@ export class ChatController implements vscode.Disposable {
       return false;
     }
 
+    const args = config.trustWorkspace ? [...config.acpArgs, "--trust"] : [...config.acpArgs];
     const client = new AcpClient({
       command: config.executable,
-      args: config.acpArgs,
+      args,
       cwd,
       env: config.env,
       clientInfo: { name: "vscode-cursor-agent", version: extensionVersion(this.context) },
       log: (level, message) => this.log[level](`[acp] ${message}`),
+      onDiagnostic: (line) => {
+        // The CLI blocks on its workspace-trust prompt when stdin is a pipe.
+        // Fail fast instead of waiting for the initialize timeout.
+        if (!config.trustWorkspace && /trust/i.test(line)) {
+          this.log.warn(`cursor-agent is waiting for workspace trust: ${line}`);
+          this.client?.dispose();
+        }
+      },
     });
     this.client = client;
     client.onSessionUpdate((envelope) => this.handleUpdate(envelope));
@@ -195,7 +236,9 @@ export class ChatController implements vscode.Disposable {
     client.setPermissionHandler((request) => this.askPermission(request));
 
     try {
+      this.post({ type: "notice", level: "info", text: "Starting cursor-agent…" });
       await client.initialize();
+      this.post({ type: "notice", level: "info", text: "Opening a Cursor Agent session…" });
       const restore = config.restoreLastSession ? this.lastSessionId() : undefined;
       if (restore) {
         try {
@@ -213,8 +256,22 @@ export class ChatController implements vscode.Disposable {
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       this.log.error(`agent startup failed: ${message}`);
+      const authMethods = this.client?.initializeResult?.authMethods ?? [];
+      const diagnostics = this.client?.diagnostics ?? "";
+      const trustBlocked = /trust/i.test(diagnostics);
       this.disposeClient();
-      this.fail(`Could not start the agent: ${message}`);
+      if (trustBlocked) {
+        this.fail(
+          'cursor-agent is waiting for workspace trust. Open a terminal and run `cursor-agent` once to trust this folder, or enable "cursorAgent.trustWorkspace" and retry.',
+        );
+      } else {
+        const hint = diagnostics
+          ? ` cursor-agent said: ${diagnostics}`
+          : authMethods.length > 0
+            ? " You may need to sign in: run `cursor-agent login`."
+            : "";
+        this.fail(`Could not start the agent: ${message}.${hint}`);
+      }
       return false;
     }
   }
@@ -277,12 +334,16 @@ export class ChatController implements vscode.Disposable {
     if (!client || !cwd) {
       throw new Error("agent is not connected");
     }
+    this.log.info(`session/new requested (cwd: ${cwd})`);
+    const started = Date.now();
     const response = await client.newSession(cwd);
+    this.log.info(`session/new answered in ${Date.now() - started}ms`);
     this.resetTranscript();
     this.sessionId = response.sessionId;
     this.title = "New chat";
     this.applySessionState(response.modes, response.models, response.configOptions);
     this.persistSession(this.sessionId);
+    this.log.info(`session ready: ${this.sessionId} (mode ${this.mode}, ${this.models.length} models)`);
     this.patchSession();
 
     const config = getConfig();
@@ -1021,6 +1082,13 @@ export class ChatController implements vscode.Disposable {
         break;
       case "retry":
         void this.ensureReady(true);
+        break;
+      case "webviewError": {
+        this.log.error(`webview error: ${message.message}${message.detail ? `\n${message.detail}` : ""}`);
+        break;
+      }
+      case "showLog":
+        this.log.show(true);
         break;
       case "openSettings":
         void vscode.commands.executeCommand("workbench.action.openSettings", "@ext:znikot.cursor-agent-cli");

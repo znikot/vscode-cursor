@@ -20,4 +20,8 @@ uses for Cursor — instead of a CLI embedded in a terminal.
 - **Copilot-consistent UI**: VS Code chat theme variables (`--vscode-chat-*`), the official codicon icon font,
   flat bordered rows and the standard dropdown/input/button components — no custom palette.
 - Escape hatch retained: `Cursor Agent: Open Agent TUI in Terminal` and a `Cursor Agent` terminal profile.
+- Startup reliability: step progress in the banner, `session/new` timing and CLI banners in the log, a
+  retryable error instead of an endless "Starting cursor-agent…", and detection of the CLI's workspace-trust
+  prompt (`cursorAgent.trustWorkspace` to pass `--trust`).
+- Webview errors are reported to the host log instead of failing silently.
 - Tests: ACP end-to-end against a fake agent, jsdom rendering of the real webview bundle, arg-builder units.

@@ -69,6 +69,12 @@ cursor-agent --version                        # sanity check
 If VS Code cannot find `cursor-agent` (common with `nvm`/`asdf`/Homebrew), set `cursorAgent.executable` to an
 absolute path.
 
+**Stuck on “Starting cursor-agent…”?** The CLI is started as `cursor-agent acp` with pipes instead of a TTY, so a
+pending *workspace trust* prompt cannot be answered and looks like a hang. The chat detects that prompt and now
+tells you; fix it by running `cursor-agent` once in a terminal inside the folder, or by enabling
+`cursorAgent.trustWorkspace`. Every startup step (`initialize`, `session/new` timing, CLI banners) is logged in
+**Output → Cursor Agent**, and a stalled start ends in a retryable error instead of an endless spinner.
+
 ## Commands
 
 | Command | Description |
@@ -96,6 +102,7 @@ absolute path.
 | `cursorAgent.autoConnect` | `true` | Start the agent when the panel opens. |
 | `cursorAgent.restoreLastSession` | `true` | Reload the last session of the workspace. |
 | `cursorAgent.autoApprove` | `never` | `never`, `readOnly` (read/search/fetch/think) or `always`. |
+| `cursorAgent.trustWorkspace` | `false` | Pass `--trust` to `cursor-agent acp` instead of waiting for the CLI trust prompt. |
 | `cursorAgent.maxContextChars` | `60000` | Cap per attached selection/file/diagnostics. |
 | `cursorAgent.env` | `{}` | Extra env vars for the agent process. |
 | `cursorAgent.extraArgs` / `force` / `terminalLocation` / `autoSubmitSelection` / `bracketedPaste` | — | TUI terminal command only. |

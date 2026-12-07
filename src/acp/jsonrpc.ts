@@ -45,6 +45,8 @@ export interface ConnectionOptions {
   cwd: string;
   env?: Record<string, string>;
   onLog?: (level: "debug" | "info" | "warn" | "error", message: string) => void;
+  /** Called for non-JSON stdout lines (banners, trust prompts, …). */
+  onStdoutText?: (line: string) => void;
 }
 
 interface Pending {
@@ -204,6 +206,7 @@ export class JsonRpcConnection {
       message = JSON.parse(line) as RpcMessage;
     } catch {
       this.options.onLog?.("warn", `ignoring non-JSON line from agent: ${line.slice(0, 500)}`);
+      this.options.onStdoutText?.(line);
       return;
     }
 

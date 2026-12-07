@@ -32,6 +32,8 @@ export interface AcpClientOptions {
   log: (level: "debug" | "info" | "warn" | "error", message: string) => void;
   /** Max bytes echoed per terminal/output poll. */
   terminalOutputLimit?: number;
+  /** Called for non-protocol output the CLI prints (trust prompts, errors). */
+  onDiagnostic?: (line: string) => void;
 }
 
 type PermissionHandler = (request: RequestPermissionRequest) => Promise<RequestPermissionResponse>;
@@ -44,6 +46,7 @@ export class AcpClient {
   private readonly connection: JsonRpcConnection;
   private readonly terminals = new TerminalManager();
   private readonly updateListeners: ((envelope: SessionUpdateEnvelope) => void)[] = [];
+  private readonly recentOutput: string[] = [];
   private readonly exitListeners: (() => void)[] = [];
   private permissionHandler: PermissionHandler | undefined;
   private initResult: InitializeResponse | undefined;
@@ -58,6 +61,13 @@ export class AcpClient {
       cwd: options.cwd,
       env: options.env,
       onLog: options.log,
+      onStdoutText: (line) => {
+        this.recentOutput.push(line);
+        if (this.recentOutput.length > 5) {
+          this.recentOutput.shift();
+        }
+        this.options.onDiagnostic?.(line);
+      },
     });
 
     // --- file system -------------------------------------------------------
@@ -137,6 +147,11 @@ export class AcpClient {
     return this.initResult;
   }
 
+  /** Recent non-protocol output from the CLI (trust prompts, banners, …). */
+  get diagnostics(): string {
+    return this.recentOutput.join("\n").trim();
+  }
+
   onSessionUpdate(listener: (envelope: SessionUpdateEnvelope) => void): void {
     this.updateListeners.push(listener);
   }
@@ -160,7 +175,7 @@ export class AcpClient {
         },
         clientInfo: this.options.clientInfo,
       },
-      { timeoutMs: 30_000 },
+      { timeoutMs: 20_000 },
     );
     this.options.log(
       "info",
@@ -173,7 +188,8 @@ export class AcpClient {
     return this.connection.request<NewSessionResponse>(
       "session/new",
       { cwd, mcpServers: [] },
-      { timeoutMs: 60_000 },
+      // Cursor may index the workspace before answering; stay patient but bounded.
+      { timeoutMs: 120_000 },
     );
   }
 
@@ -189,7 +205,7 @@ export class AcpClient {
     const response = await this.connection.request<ListSessionsResponse>(
       "session/list",
       { cwd },
-      { timeoutMs: 30_000 },
+      { timeoutMs: 20_000 },
     );
     return response.sessions ?? [];
   }
@@ -203,18 +219,18 @@ export class AcpClient {
   }
 
   async setMode(sessionId: string, modeId: string): Promise<void> {
-    await this.connection.request("session/set_mode", { sessionId, modeId }, { timeoutMs: 15_000 });
+    await this.connection.request("session/set_mode", { sessionId, modeId }, { timeoutMs: 10_000 });
   }
 
   async setModel(sessionId: string, modelId: string): Promise<void> {
-    await this.connection.request("session/set_model", { sessionId, modelId }, { timeoutMs: 15_000 });
+    await this.connection.request("session/set_model", { sessionId, modelId }, { timeoutMs: 10_000 });
   }
 
   async setConfigOption(sessionId: string, configId: string, value: string): Promise<SessionConfigOption[]> {
     const response = await this.connection.request<{ configOptions?: SessionConfigOption[] }>(
       "session/set_config_option",
       { sessionId, configId, value },
-      { timeoutMs: 15_000 },
+      { timeoutMs: 10_000 },
     );
     return response.configOptions ?? [];
   }

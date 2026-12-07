@@ -11,6 +11,7 @@ export interface ResolvedConfig {
   autoConnect: boolean;
   restoreLastSession: boolean;
   autoApprove: "never" | "readOnly" | "always";
+  trustWorkspace: boolean;
   maxContextChars: number;
   env: Record<string, string>;
   terminalLocation: "editorSide" | "editorTab" | "panel";
@@ -31,6 +32,7 @@ export function getConfig(): ResolvedConfig {
     autoConnect: config.get<boolean>("autoConnect", true),
     restoreLastSession: config.get<boolean>("restoreLastSession", true),
     autoApprove: config.get<ResolvedConfig["autoApprove"]>("autoApprove", "never"),
+    trustWorkspace: config.get<boolean>("trustWorkspace", false),
     maxContextChars: Math.max(2000, config.get<number>("maxContextChars", 60_000)),
     env: Object.fromEntries(
       Object.entries(env)

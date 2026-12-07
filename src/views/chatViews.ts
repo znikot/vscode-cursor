@@ -69,7 +69,7 @@ function wire(
   controller: ChatController,
 ): { dispose(): void } {
   const subscription = controller.addSink((message: HostMessage) => {
-    void webview.postMessage(message);
+    return webview.postMessage(message);
   });
   const onMessage = webview.onDidReceiveMessage((message: WebviewMessage) => {
     controller.handleWebviewMessage(message);

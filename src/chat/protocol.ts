@@ -57,4 +57,7 @@ export type WebviewMessage =
   | { type: "removeContext"; id: string }
   | { type: "attach" }
   | { type: "retry" }
-  | { type: "openSettings" };
+  | { type: "openSettings" }
+  | { type: "showLog" }
+  /** The webview caught a script error; surfaced in the agent log. */
+  | { type: "webviewError"; message: string; detail?: string };
