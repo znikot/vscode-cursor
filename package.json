@@ -1,0 +1,274 @@
+{
+  "name": "cursor-agent-cli",
+  "displayName": "Cursor Agent CLI",
+  "description": "Bring the cursor-agent CLI into VS Code: a right-side interactive agent terminal, one-click selection hand-off and streaming headless runs.",
+  "version": "0.1.0",
+  "publisher": "znikot",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/znikot/vscode-cursor.git"
+  },
+  "engines": {
+    "vscode": "^1.90.0"
+  },
+  "categories": [
+    "Other",
+    "Machine Learning",
+    "Programming Languages"
+  ],
+  "keywords": [
+    "cursor",
+    "cursor-agent",
+    "agent",
+    "ai",
+    "terminal",
+    "cli"
+  ],
+  "icon": "media/icon.png",
+  "main": "./dist/extension.js",
+  "activationEvents": [],
+  "contributes": {
+    "commands": [
+      {
+        "command": "cursorAgent.open",
+        "title": "Open Agent Terminal",
+        "category": "Cursor Agent",
+        "icon": "$(sparkle)"
+      },
+      {
+        "command": "cursorAgent.openInPanel",
+        "title": "Open Agent Terminal in Panel",
+        "category": "Cursor Agent"
+      },
+      {
+        "command": "cursorAgent.openInFolder",
+        "title": "Open Agent Terminal in Folder…",
+        "category": "Cursor Agent"
+      },
+      {
+        "command": "cursorAgent.newSession",
+        "title": "New Agent Session",
+        "category": "Cursor Agent"
+      },
+      {
+        "command": "cursorAgent.resumeSession",
+        "title": "Resume Agent Session…",
+        "category": "Cursor Agent"
+      },
+      {
+        "command": "cursorAgent.sendSelection",
+        "title": "Send Selection to Agent",
+        "category": "Cursor Agent"
+      },
+      {
+        "command": "cursorAgent.sendFile",
+        "title": "Send File Reference to Agent",
+        "category": "Cursor Agent"
+      },
+      {
+        "command": "cursorAgent.interrupt",
+        "title": "Interrupt Agent",
+        "category": "Cursor Agent"
+      },
+      {
+        "command": "cursorAgent.restart",
+        "title": "Restart Agent Terminal",
+        "category": "Cursor Agent"
+      },
+      {
+        "command": "cursorAgent.runPrompt",
+        "title": "Run Prompt (Headless, Streams Output)",
+        "category": "Cursor Agent"
+      },
+      {
+        "command": "cursorAgent.cancelHeadless",
+        "title": "Cancel Headless Run",
+        "category": "Cursor Agent"
+      },
+      {
+        "command": "cursorAgent.showOutput",
+        "title": "Show Agent Output Channel",
+        "category": "Cursor Agent"
+      },
+      {
+        "command": "cursorAgent.checkCli",
+        "title": "Check cursor-agent CLI Installation",
+        "category": "Cursor Agent"
+      }
+    ],
+    "menus": {
+      "editor/context": [
+        {
+          "command": "cursorAgent.sendSelection",
+          "when": "editorHasSelection",
+          "group": "cursorAgent@1"
+        },
+        {
+          "command": "cursorAgent.sendFile",
+          "group": "cursorAgent@2"
+        }
+      ],
+      "explorer/context": [
+        {
+          "command": "cursorAgent.sendFile",
+          "group": "cursorAgent@1"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "cursorAgent.sendSelection",
+          "when": "editorHasSelection"
+        }
+      ],
+      "terminal/title/context": [
+        {
+          "command": "cursorAgent.restart",
+          "when": "terminalFocus"
+        }
+      ]
+    },
+    "keybindings": [
+      {
+        "command": "cursorAgent.sendSelection",
+        "key": "cmd+alt+enter",
+        "mac": "cmd+alt+enter",
+        "win": "ctrl+alt+enter",
+        "linux": "ctrl+alt+enter",
+        "when": "editorHasSelection"
+      },
+      {
+        "command": "cursorAgent.interrupt",
+        "key": "cmd+alt+.",
+        "mac": "cmd+alt+.",
+        "win": "ctrl+alt+.",
+        "linux": "ctrl+alt+.",
+        "when": "cursorAgent.active"
+      }
+    ],
+    "terminal": {
+      "profiles": [
+        {
+          "id": "cursorAgent.profile",
+          "title": "Cursor Agent",
+          "icon": "sparkle"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "Cursor Agent CLI",
+      "properties": {
+        "cursorAgent.executable": {
+          "type": "string",
+          "default": "cursor-agent",
+          "markdownDescription": "Path to the `cursor-agent` executable. Leave the default if it is on your `PATH`."
+        },
+        "cursorAgent.extraArgs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "markdownDescription": "Extra arguments appended to every agent launch, e.g. `--model gpt-5` or `--sandbox enabled`."
+        },
+        "cursorAgent.defaultMode": {
+          "type": "string",
+          "enum": [
+            "agent",
+            "plan",
+            "ask"
+          ],
+          "default": "agent",
+          "markdownDescription": "Default execution mode. `plan` and `ask` are read-only."
+        },
+        "cursorAgent.model": {
+          "type": "string",
+          "default": "",
+          "markdownDescription": "Model passed via `--model` (e.g. `sonnet-4-thinking`). Empty means the CLI default."
+        },
+        "cursorAgent.force": {
+          "type": "boolean",
+          "default": false,
+          "markdownDescription": "Pass `--force`, letting the agent run commands without asking. Use with care."
+        },
+        "cursorAgent.autoReview": {
+          "type": "boolean",
+          "default": false,
+          "markdownDescription": "Pass `--auto-review` so safe tool calls are auto-approved."
+        },
+        "cursorAgent.sandbox": {
+          "type": "string",
+          "enum": [
+            "auto",
+            "enabled",
+            "disabled"
+          ],
+          "default": "auto",
+          "markdownDescription": "Sandbox mode passed to the CLI. `auto` leaves the decision to the CLI config."
+        },
+        "cursorAgent.trustWorkspace": {
+          "type": "boolean",
+          "default": false,
+          "markdownDescription": "Pass `--trust` to skip the CLI's workspace trust prompt for the opened folder."
+        },
+        "cursorAgent.approveMcps": {
+          "type": "boolean",
+          "default": false,
+          "markdownDescription": "Pass `--approve-mcps` to auto-approve MCP servers."
+        },
+        "cursorAgent.terminalLocation": {
+          "type": "string",
+          "enum": [
+            "editorSide",
+            "editorTab",
+            "panel"
+          ],
+          "default": "editorSide",
+          "markdownDescription": "Where the interactive agent opens. `editorSide` opens an editor terminal and moves it to the right-hand group."
+        },
+        "cursorAgent.autoSubmitSelection": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "Submit the prompt immediately after sending a selection, instead of leaving it in the input box for editing."
+        },
+        "cursorAgent.bracketedPaste": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "Wrap multi-line prompts in bracketed-paste escape sequences so the TUI treats them as one paste."
+        },
+        "cursorAgent.env": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {},
+          "markdownDescription": "Extra environment variables for the agent process (e.g. `CURSOR_API_KEY`)."
+        },
+        "cursorAgent.headlessOutputFormat": {
+          "type": "string",
+          "enum": [
+            "text",
+            "stream-json"
+          ],
+          "default": "stream-json",
+          "markdownDescription": "Output format for headless runs. `stream-json` gives structured thinking/tool/result events."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "compile": "node esbuild.mjs",
+    "watch": "node esbuild.mjs --watch",
+    "typecheck": "tsc --noEmit",
+    "lint": "tsc --noEmit",
+    "test": "npm run compile && node --test test/*.test.ts",
+    "package": "npm run compile && npx --yes @vscode/vsce package --no-dependencies",
+    "vscode:prepublish": "npm run compile"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.2",
+    "@types/vscode": "^1.90.0",
+    "esbuild": "^0.24.0",
+    "typescript": "^5.7.2"
+  }
+}
