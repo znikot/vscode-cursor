@@ -142,6 +142,13 @@ The agent can read/write files and run commands inside the workspace — that is
 extension does not add a sandbox. Permission prompts come from the agent; `cursorAgent.autoApprove` weakens them
 deliberately. Review diffs before trusting changes, and only enable `always` in workspaces you trust.
 
+## Icon
+
+The Marketplace icon and the Activity Bar glyph are derived from the Cursor app icon (Cursor is a trademark of
+Anysphere, Inc.). They are used here only to identify the Cursor CLI integration; this project is not affiliated
+with or endorsed by Cursor. `scripts/make-icon.sh` regenerates `media/icon.png` from a locally installed
+Cursor.app, and `media/agent.svg` holds the traced two-tone vector used in the Activity Bar.
+
 ## License
 
 MIT
