@@ -197,7 +197,7 @@ export class AcpClient {
     return this.connection.request<LoadSessionResponse>(
       "session/load",
       { sessionId, cwd, mcpServers: [] },
-      { timeoutMs: 120_000 },
+      { timeoutMs: 30_000 },
     );
   }
 

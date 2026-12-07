@@ -27,6 +27,7 @@ const html = `<!DOCTYPE html><html><body>
         <textarea id="input"></textarea>
         <div class="composer-row">
           <select id="mode"></select><select id="model"></select>
+          <button class="ghost hidden" id="fast"></button>
           <button class="ghost" id="attach"></button>
           <button class="ghost hidden" id="stop"></button>
           <button class="ghost" id="send"></button>
@@ -306,6 +307,40 @@ test("error state shows retry and log actions", async () => {
   });
   await tick();
   assert.ok(document.querySelector("#banner")!.classList.contains("hidden"), "banner clears once connected");
+});
+
+test("fast toggle reflects the model parameter and reports changes", async () => {
+  host({
+    type: "session",
+    session: { ...emptySession, model: "composer-2.5[fast=false]", fast: false },
+  });
+  await tick();
+  const fastButton = document.querySelector<HTMLButtonElement>("#fast")!;
+  assert.ok(!fastButton.classList.contains("hidden"), "fast toggle should be visible");
+  assert.ok(!fastButton.classList.contains("active"));
+
+  fastButton.click();
+  assert.deepEqual(posted.at(-1), { type: "setFast", enabled: true });
+
+  host({ type: "session", session: { ...emptySession, model: "composer-2.5[fast=true]", fast: true } });
+  await tick();
+  assert.ok(fastButton.classList.contains("active"));
+
+  host({ type: "session", session: { ...emptySession, model: "default[]" } });
+  await tick();
+  assert.ok(fastButton.classList.contains("hidden"), "no fast parameter means no toggle");
+});
+
+test("@ in the composer asks the host for a file and inserts the mention", async () => {
+  const input = document.querySelector<HTMLTextAreaElement>("#input")!;
+  input.value = "look at ";
+  input.setSelectionRange(input.value.length, input.value.length);
+  input.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "@", bubbles: true }));
+  assert.deepEqual(posted.at(-1), { type: "pickFile" });
+
+  host({ type: "insertText", text: "@src/agent.ts " });
+  await tick();
+  assert.equal(input.value, "look at @src/agent.ts ");
 });
 
 test("clearing removes the transcript", async () => {

@@ -36,7 +36,7 @@
       "secondarySidebar": [
         {
           "id": "cursorAgent",
-          "title": "Cursor Agent",
+          "title": "Cursor",
           "icon": "media/agent.svg"
         }
       ]
@@ -245,8 +245,8 @@
         },
         "cursorAgent.restoreLastSession": {
           "type": "boolean",
-          "default": true,
-          "markdownDescription": "Reload the last session of this workspace when the chat panel opens."
+          "default": false,
+          "markdownDescription": "Reload the last session of this workspace when the chat panel opens. Off by default: `session/load` replays the whole history and can be slow; use **Resume Session…** instead."
         },
         "cursorAgent.autoApprove": {
           "type": "string",

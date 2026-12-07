@@ -30,7 +30,7 @@ export function getConfig(): ResolvedConfig {
     mode: config.get<ResolvedConfig["mode"]>("defaultMode", "agent"),
     model: config.get<string>("model", "").trim(),
     autoConnect: config.get<boolean>("autoConnect", true),
-    restoreLastSession: config.get<boolean>("restoreLastSession", true),
+    restoreLastSession: config.get<boolean>("restoreLastSession", false),
     autoApprove: config.get<ResolvedConfig["autoApprove"]>("autoApprove", "never"),
     trustWorkspace: config.get<boolean>("trustWorkspace", false),
     maxContextChars: Math.max(2000, config.get<number>("maxContextChars", 60_000)),

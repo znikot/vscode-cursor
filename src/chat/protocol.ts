@@ -9,6 +9,8 @@ export interface SessionSummary {
   model: string;
   models: { modelId: string; name: string }[];
   connected: boolean;
+  /** Whether the current model exposes a `fast` parameter (Cursor's Fast toggle). */
+  fast?: boolean;
 }
 
 export interface SessionEntry {
@@ -39,7 +41,8 @@ export type HostMessage =
   | { type: "sessions"; sessions: SessionEntry[] }
   | { type: "notice"; level: "info" | "warn" | "error"; text: string }
   | { type: "error"; text: string }
-  | { type: "cleared" };
+  | { type: "cleared" }
+  | { type: "insertText"; text: string };
 
 export type WebviewMessage =
   | { type: "ready" }
@@ -50,6 +53,8 @@ export type WebviewMessage =
   | { type: "listSessions" }
   | { type: "setMode"; modeId: string }
   | { type: "setModel"; modelId: string }
+  | { type: "setFast"; enabled: boolean }
+  | { type: "pickFile" }
   | { type: "permission"; id: string; optionId: string }
   | { type: "openDiff"; toolId: string; index: number }
   | { type: "openFile"; path: string; line?: number; endLine?: number }

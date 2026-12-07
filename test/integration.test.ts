@@ -132,6 +132,36 @@ function fakeEditor(filePath: string, text: string, languageId = "typescript") {
 
 /* --------------------------------- tests --------------------------------- */
 
+test("restoring the last session does not deadlock startup", async (t) => {
+  t.diagnostic("regression: connect() used to await loadSession() which awaited ensureReady()/connect()");
+  settings.restoreLastSession = true;
+  state.workspaceState.set(`cursorAgent.lastSession:file://${workspaceDir}`, "session-1");
+
+  const restoreContext = {
+    subscriptions: [] as { dispose(): void }[],
+    extension: { packageJSON: { version: "0.1.0" } },
+    extensionUri: vscodeStub.Uri.file(process.cwd()),
+    workspaceState: vscodeStub.workspace.workspaceState,
+    globalState: vscodeStub.workspace.workspaceState,
+  };
+  extension.activate(restoreContext);
+  const provider = state.viewProviders.get("cursorAgent.chat");
+  const webview = makeWebview();
+  provider.resolveWebviewView({ webview, onDidDispose: () => ({ dispose() {} }), visible: true });
+
+  await waitFor(() => Boolean(latestSession(webview)?.connected), "restored session to connect", 15_000);
+  assert.equal(latestSession(webview).sessionId, "session-1");
+  await waitFor(
+    () => allItems(webview).some((item) => item.kind === "assistant" && item.text === "previous answer"),
+    "replayed history",
+  );
+
+  for (const disposable of restoreContext.subscriptions) {
+    disposable.dispose();
+  }
+  settings.restoreLastSession = false;
+});
+
 test("Cursor Agent chat end-to-end over ACP", async (t) => {
   extension.activate(context);
   assert.ok(state.viewProviders.has("cursorAgent.chat"), "the sidebar view provider should be registered");
@@ -228,6 +258,16 @@ test("Cursor Agent chat end-to-end over ACP", async (t) => {
     await waitFor(() => latestSession(webview)?.mode === "plan", "mode switch");
     webview.send({ type: "setModel", modelId: "gpt-5[fast=false]" });
     await waitFor(() => latestSession(webview)?.model === "gpt-5[fast=false]", "model switch");
+    assert.equal(latestSession(webview).fast, false);
+
+    webview.send({ type: "setFast", enabled: true });
+    await waitFor(() => latestSession(webview)?.model === "gpt-5[fast=true]", "fast toggle");
+    assert.equal(latestSession(webview).fast, true);
+
+    // Switching model keeps the Fast preference.
+    webview.send({ type: "setModel", modelId: "default[]" });
+    await waitFor(() => latestSession(webview)?.model === "default[]", "model reset");
+    assert.equal(latestSession(webview).fast, undefined);
   });
 
   await t.test("lists and loads sessions", async () => {

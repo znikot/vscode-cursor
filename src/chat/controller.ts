@@ -49,6 +49,8 @@ export class ChatController implements vscode.Disposable {
   private modes: SessionSummary["modes"] = [];
   private model = "";
   private models: SessionSummary["models"] = [];
+  /** Undefined when the current model has no `fast` parameter. */
+  private fast: boolean | undefined;
   private items: ChatItem[] = [];
   private readonly itemById = new Map<string, ChatItem>();
   private readonly toolByCallId = new Map<string, string>();
@@ -108,6 +110,7 @@ export class ChatController implements vscode.Disposable {
       model: this.model,
       models: this.models,
       connected: Boolean(this.client && this.sessionId),
+      ...(this.fast === undefined ? {} : { fast: this.fast }),
     };
   }
 
@@ -242,7 +245,8 @@ export class ChatController implements vscode.Disposable {
       const restore = config.restoreLastSession ? this.lastSessionId() : undefined;
       if (restore) {
         try {
-          await this.loadSession(restore, { silent: true });
+          this.log.info(`restoring session ${restore}`);
+          await this.loadSessionInternal(restore, { silent: true });
           this.log.info(`restored session ${restore}`);
         } catch (error) {
           this.log.warn(`could not restore session ${restore}: ${String(error)}`);
@@ -359,6 +363,14 @@ export class ChatController implements vscode.Disposable {
     if (!(await this.ensureReady())) {
       return;
     }
+    await this.loadSessionInternal(sessionId, options);
+  }
+
+  /**
+   * Load a session on the current connection. Used by `connect()` too, which is
+   * why it must never call `ensureReady()` (that would await `connect()` itself).
+   */
+  private async loadSessionInternal(sessionId: string, options: { silent?: boolean } = {}): Promise<void> {
     const client = this.client;
     const cwd = workspaceCwd();
     if (!client || !cwd) {
@@ -451,6 +463,7 @@ export class ChatController implements vscode.Disposable {
       this.models = models.availableModels.map((model) => ({ modelId: model.modelId, name: model.name }));
     }
     this.applyConfigOptions(configOptions);
+    this.syncFast();
   }
 
   private applyConfigOptions(configOptions: SessionConfigOption[] | undefined): void {
@@ -469,6 +482,7 @@ export class ChatController implements vscode.Disposable {
       } else if (option.id === "model" || option.category === "model") {
         this.model = option.currentValue;
         this.models = flattenOptions(option).map((value) => ({ modelId: value.value, name: value.name }));
+        this.syncFast();
       }
       if (values.length === 0) {
         continue;
@@ -497,23 +511,67 @@ export class ChatController implements vscode.Disposable {
     }
   }
 
+  /** Cursor exposes per-model parameters inside the model id (`…[fast=true]`). */
+  private static withFast(modelId: string, fast: boolean): string {
+    if (/fast=(true|false)/.test(modelId)) {
+      return modelId.replace(/fast=(true|false)/, `fast=${fast}`);
+    }
+    return modelId;
+  }
+
+  private syncFast(): void {
+    const match = /fast=(true|false)/.exec(this.model);
+    this.fast = match ? match[1] === "true" : undefined;
+  }
+
+  async setFast(enabled: boolean): Promise<void> {
+    if (this.fast === undefined) {
+      return;
+    }
+    const next = ChatController.withFast(this.model, enabled);
+    if (next === this.model) {
+      return;
+    }
+    const previous = this.model;
+    this.model = next;
+    this.fast = enabled;
+    this.patchSession();
+    const client = this.client;
+    if (!client || !this.sessionId) {
+      return;
+    }
+    try {
+      await client.setModel(this.sessionId, next);
+    } catch (error) {
+      this.model = previous;
+      this.syncFast();
+      this.patchSession();
+      this.addNotice("error", `Could not switch speed: ${errorMessage(error)}`);
+    }
+  }
+
   async setModel(modelId: string): Promise<void> {
     const client = this.client;
     if (!client || !this.sessionId) {
       return;
     }
     const previous = this.model;
-    this.model = modelId;
+    // Keep the user's Fast preference across model switches when supported.
+    const desiredFast = this.fast;
+    const next = desiredFast === undefined ? modelId : ChatController.withFast(modelId, desiredFast);
+    this.model = next;
+    this.syncFast();
     this.patchSession();
     try {
-      await client.setModel(this.sessionId, modelId);
+      await client.setModel(this.sessionId, next);
     } catch (error) {
       try {
-        const options = await client.setConfigOption(this.sessionId, "model", modelId);
+        const options = await client.setConfigOption(this.sessionId, "model", next);
         this.applyConfigOptions(options);
         this.patchSession();
       } catch {
         this.model = previous;
+        this.syncFast();
         this.patchSession();
         this.addNotice("error", `Could not switch model: ${errorMessage(error)}`);
       }
@@ -1030,6 +1088,36 @@ export class ChatController implements vscode.Disposable {
     }
   }
 
+  /** `@` in the composer: pick a workspace file, attach it and insert a mention. */
+  async pickFile(): Promise<void> {
+    const editor = vscode.window.activeTextEditor;
+    const files = await vscode.workspace.findFiles("**/*", "**/{node_modules,.git,dist,out,build}/**", 4000);
+    const picked = await vscode.window.showQuickPick(
+      files
+        .map((uri) => ({
+          label: path.basename(uri.fsPath),
+          description: vscode.workspace.asRelativePath(uri, false),
+          uri,
+        }))
+        .sort((a, b) => a.description.localeCompare(b.description)),
+      {
+        title: "Attach a file to the Cursor Agent chat",
+        placeHolder: "Type to search workspace files",
+        matchOnDescription: true,
+        ignoreFocusOut: true,
+      },
+    );
+    if (!picked) {
+      this.post({ type: "insertText", text: "@" });
+      return;
+    }
+    this.addContext(fileChip(picked.uri, editor));
+    this.post({
+      type: "insertText",
+      text: `@${vscode.workspace.asRelativePath(picked.uri, false)} `,
+    });
+  }
+
   removeContext(id: string): void {
     this.contexts = this.contexts.filter((chip) => chip.id !== id);
     this.post({ type: "contexts", contexts: this.contexts });
@@ -1061,6 +1149,12 @@ export class ChatController implements vscode.Disposable {
         break;
       case "setModel":
         void this.setModel(message.modelId);
+        break;
+      case "setFast":
+        void this.setFast(message.enabled);
+        break;
+      case "pickFile":
+        void this.pickFile();
         break;
       case "permission":
         this.respondPermission(message.id, message.optionId);
@@ -1172,6 +1266,18 @@ export class ChatController implements vscode.Disposable {
 
   get isBusy(): boolean {
     return this.busy;
+  }
+
+  /** Drop the ACP process so the next request starts a fresh one (settings changed). */
+  resetConnection(reason: string): void {
+    if (!this.client) {
+      return;
+    }
+    this.log.info(`restarting the agent process: ${reason}`);
+    this.resolvePermissions(null);
+    this.disposeClient();
+    this.error = undefined;
+    this.postState();
   }
 
   dispose(): void {

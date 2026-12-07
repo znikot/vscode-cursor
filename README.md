@@ -42,7 +42,12 @@ terminal.
 - **Permission prompts** rendered inline in the transcript, with `cursorAgent.autoApprove` for read-only or
   full auto-approval.
 - **Modes and models** pickers in the composer (`agent` / `plan` / `ask`, any model the account exposes).
-- **Sessions**: new, resume (list from `session/list`), optional auto-restore of the last session per workspace.
+- **Fast toggle**: when the selected model exposes Cursor's `fast` parameter (`composer-2.5[fast=true]`, …), a
+  **Fast** pill appears next to the model picker and flips that parameter through `session/set_model`.
+- **`@` in the composer**: type `@` to search workspace files with the native picker; the file is attached as
+  context and its mention is inserted at the caret.
+- **Sessions**: new, resume (list from `session/list`, replayed via `session/load`), optional auto-restore of the
+  last session per workspace (off by default — replay can be slow).
 - **Context attachments**: attach a selection, the active file (as an ACP `resource_link`) or diagnostics;
   attach before sending, remove individually, and everything is shown as chips above the composer.
 - **Stop** cancels the turn through `session/cancel` (pending permission requests are answered `cancelled`, as
@@ -69,11 +74,14 @@ cursor-agent --version                        # sanity check
 If VS Code cannot find `cursor-agent` (common with `nvm`/`asdf`/Homebrew), set `cursorAgent.executable` to an
 absolute path.
 
-**Stuck on “Starting cursor-agent…”?** The CLI is started as `cursor-agent acp` with pipes instead of a TTY, so a
-pending *workspace trust* prompt cannot be answered and looks like a hang. The chat detects that prompt and now
-tells you; fix it by running `cursor-agent` once in a terminal inside the folder, or by enabling
-`cursorAgent.trustWorkspace`. Every startup step (`initialize`, `session/new` timing, CLI banners) is logged in
-**Output → Cursor Agent**, and a stalled start ends in a retryable error instead of an endless spinner.
+**Troubleshooting startup.** Every step — `initialize`, session restore, `session/new` timing, CLI banners — is
+logged in **Output → Cursor Agent**, and a stalled start ends in a retryable error instead of an endless spinner.
+
+- *Waiting for workspace trust*: the CLI is started as `cursor-agent acp` with pipes instead of a TTY, so its
+  trust prompt cannot be answered. Run `cursor-agent` once in a terminal inside the folder, or enable
+  `cursorAgent.trustWorkspace`.
+- *Slow first session*: Cursor may index the workspace before answering `session/new`; the log shows how long it
+  took. Auto-restore of the previous session is off by default because `session/load` replays the full history.
 
 ## Commands
 

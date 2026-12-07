@@ -52,6 +52,7 @@ export function renderChatHtml(webview: vscode.Webview, extensionUri: vscode.Uri
         <div class="composer-row">
           <select id="mode" aria-label="Mode" title="Mode"></select>
           <select id="model" aria-label="Model" title="Model"></select>
+          <button class="ghost hidden toggle" id="fast" title="Fast mode" aria-label="Fast mode">Fast</button>
           <button class="ghost" id="attach" title="Attach context" aria-label="Attach context"><span class="codicon codicon-attach"></span></button>
           <button class="ghost hidden" id="stop" title="Stop" aria-label="Stop"><span class="codicon codicon-debug-stop"></span></button>
           <button class="ghost" id="send" title="Send" aria-label="Send"><span class="codicon codicon-send"></span></button>

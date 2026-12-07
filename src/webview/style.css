@@ -757,3 +757,18 @@ details.tool[open] .tool-chevron::before {
 #stop .codicon {
   font-size: 16px;
 }
+
+#fast {
+  font-size: 11px;
+  padding: 1px 6px;
+  border: 1px solid var(--vscode-chat-requestBorder, var(--vscode-panel-border));
+  border-radius: 10px;
+  color: var(--vscode-descriptionForeground);
+  background: transparent;
+}
+
+#fast.active {
+  color: var(--vscode-button-foreground);
+  background: var(--vscode-button-background);
+  border-color: transparent;
+}

@@ -27,6 +27,7 @@ const attachButton = $<HTMLButtonElement>("#attach");
 const titleElement = $("#title");
 const modeSelect = $<HTMLSelectElement>("#mode");
 const modelSelect = $<HTMLSelectElement>("#model");
+const fastButton = $<HTMLButtonElement>("#fast");
 const sessionMenu = $("#sessionMenu");
 const contextsElement = $("#contexts");
 const banner = $("#banner");
@@ -35,6 +36,8 @@ const itemElements = new Map<string, HTMLElement>();
 const itemData = new Map<string, ChatItem>();
 let session: SessionSummary | undefined;
 let contexts: ContextChip[] = [];
+/** Caret position of the `@` that opened the file picker. */
+let mentionStart: number | undefined;
 
 /* ------------------------------- helpers -------------------------------- */
 
@@ -370,6 +373,11 @@ function renderSession(next: SessionSummary): void {
   );
   modeSelect.disabled = next.modes.length === 0;
   modelSelect.disabled = next.models.length === 0;
+
+  const fastSupported = next.fast !== undefined;
+  fastButton.classList.toggle("hidden", !fastSupported);
+  fastButton.classList.toggle("active", next.fast === true);
+  fastButton.title = next.fast === true ? "Fast mode: on" : "Fast mode: off";
 }
 
 function renderSelect(
@@ -526,6 +534,14 @@ input.addEventListener("keydown", (event) => {
   if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
     event.preventDefault();
     sendButton.click();
+    return;
+  }
+  // `@` opens the workspace file picker; the chosen file is attached as context
+  // and its mention is inserted at the caret.
+  if (event.key === "@" && !event.metaKey && !event.ctrlKey && !event.altKey && !event.isComposing) {
+    event.preventDefault();
+    mentionStart = input.selectionStart;
+    post({ type: "pickFile" });
   }
 });
 
@@ -538,6 +554,7 @@ function resizeInput(): void {
 
 modeSelect.addEventListener("change", () => post({ type: "setMode", modeId: modeSelect.value }));
 modelSelect.addEventListener("change", () => post({ type: "setModel", modelId: modelSelect.value }));
+fastButton.addEventListener("click", () => post({ type: "setFast", enabled: session?.fast !== true }));
 
 $("#sessionsButton").addEventListener("click", () => {
   post({ type: "listSessions" });
@@ -696,6 +713,18 @@ function handleHostMessage(message: HostMessage): void {
     case "cleared":
       setTranscript([]);
       break;
+    case "insertText": {
+      const start = mentionStart ?? input.selectionStart ?? input.value.length;
+      mentionStart = undefined;
+      const before = input.value.slice(0, start);
+      const after = input.value.slice(start);
+      input.value = `${before}${message.text}${after}`;
+      const caret = start + message.text.length;
+      input.setSelectionRange(caret, caret);
+      input.focus();
+      resizeInput();
+      break;
+    }
   }
 }
 

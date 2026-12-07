@@ -20,6 +20,13 @@ uses for Cursor — instead of a CLI embedded in a terminal.
 - **Copilot-consistent UI**: VS Code chat theme variables (`--vscode-chat-*`), the official codicon icon font,
   flat bordered rows and the standard dropdown/input/button components — no custom palette.
 - Escape hatch retained: `Cursor Agent: Open Agent TUI in Terminal` and a `Cursor Agent` terminal profile.
+- Fixed a startup deadlock: restoring the last session awaited `ensureReady()` from inside `connect()`, so the
+  chat could sit on "Starting cursor-agent…" forever. Restore now runs on the live connection, falls back to a
+  new session, and is off by default.
+- **Fast toggle** for models that expose Cursor's `fast` parameter, carried across model switches.
+- **`@` file picker** in the composer: attaches the chosen workspace file and inserts its mention.
+- Secondary Side Bar tab is titled **Cursor**.
+- Changing `executable`/`acpArgs`/`env`/`trustWorkspace` now actually restarts the agent process.
 - Startup reliability: step progress in the banner, `session/new` timing and CLI banners in the log, a
   retryable error instead of an endless "Starting cursor-agent…", and detection of the CLI's workspace-trust
   prompt (`cursorAgent.trustWorkspace` to pass `--trust`).

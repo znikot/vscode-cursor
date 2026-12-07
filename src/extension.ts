@@ -50,8 +50,11 @@ export function activate(context: vscode.ExtensionContext): void {
       vscode.commands.executeCommand("workbench.action.openSettings", "@ext:znikot.cursor-agent-cli"),
     ),
     vscode.workspace.onDidChangeConfiguration((event) => {
-      if (event.affectsConfiguration("cursorAgent.executable") || event.affectsConfiguration("cursorAgent.acpArgs")) {
-        log.info("agent executable settings changed; the next message starts a new agent process");
+      for (const key of ["executable", "acpArgs", "env", "trustWorkspace"]) {
+        if (event.affectsConfiguration(`cursorAgent.${key}`)) {
+          controller.resetConnection(`cursorAgent.${key} changed`);
+          return;
+        }
       }
     }),
   );
