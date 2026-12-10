@@ -47,14 +47,32 @@ export interface SessionEntry {
   updatedAt?: string;
 }
 
+/** One open session in the side rail (tabs). */
+export interface OpenSessionTab {
+  sessionId: string;
+  title: string;
+  updatedAt?: string;
+  /** When this tab was first opened in the rail (ms). */
+  openedAt?: number;
+  busy?: boolean;
+  connecting?: boolean;
+  model?: string;
+  mode?: string;
+  workspace?: string;
+  usage?: SessionUsage;
+}
+
 export interface ViewState {
   session: SessionSummary;
   items: ChatItem[];
   busy: boolean;
   contexts: ContextChip[];
   sessions: SessionEntry[];
+  openTabs: OpenSessionTab[];
   /** True while the ACP process is starting up. */
   connecting: boolean;
+  /** Human-readable label while creating or opening a session. */
+  sessionLoading?: string;
   error?: string;
   compactChat: boolean;
 }
@@ -69,6 +87,8 @@ export type HostMessage =
   | { type: "busy"; busy: boolean }
   | { type: "contexts"; contexts: ContextChip[] }
   | { type: "sessions"; sessions: SessionEntry[] }
+  | { type: "openTabs"; tabs: OpenSessionTab[] }
+  | { type: "sessionLoading"; active: boolean; label?: string }
   | { type: "notice"; level: "info" | "warn" | "error"; text: string }
   | { type: "error"; text: string }
   | { type: "cleared" }
@@ -98,6 +118,7 @@ export type WebviewMessage =
   | { type: "cancel" }
   | { type: "newSession" }
   | { type: "loadSession"; sessionId: string }
+  | { type: "closeSession"; sessionId: string }
   | { type: "listSessions" }
   | { type: "setMode"; modeId: string }
   | { type: "setModel"; modelId: string }

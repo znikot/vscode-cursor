@@ -1,9 +1,10 @@
 import { marked } from "marked";
 import DOMPurify from "dompurify";
-import type { ChatItem, ContextChip } from "../chat/items.ts";
+import type { ChatItem, ContextChip, UserMessageAttachment } from "../chat/items.ts";
 import type {
   FileSearchEntry,
   HostMessage,
+  OpenSessionTab,
   SessionSummary,
   SessionUsage,
   SlashCommand,
@@ -59,17 +60,25 @@ const $ = <T extends HTMLElement>(selector: string): T => {
 };
 
 const transcript = $("#transcript");
+const sessionLoader = $("#sessionLoader");
+const sessionLoaderText = $("#sessionLoaderText");
 const input = $<HTMLDivElement>("#input");
 const sendButton = $<HTMLButtonElement>("#send");
 const stopButton = $<HTMLButtonElement>("#stop");
+const userMsgPrev = $<HTMLButtonElement>("#userMsgPrev");
+const userMsgNext = $<HTMLButtonElement>("#userMsgNext");
+const transcriptTop = $<HTMLButtonElement>("#transcriptTop");
+const transcriptBottom = $<HTMLButtonElement>("#transcriptBottom");
 const attachButton = $<HTMLButtonElement>("#attach");
-const titleElement = $("#title");
 const modeButton = $<HTMLButtonElement>("#modeButton");
 const modeMenu = $("#modeMenu");
 const modelButton = $<HTMLButtonElement>("#modelButton");
 const modelMenu = $("#modelMenu");
 const fastButton = $<HTMLButtonElement>("#fast");
 const sessionMenu = $("#sessionMenu");
+const sessionTabsElement = $("#sessionTabs");
+const sessionTabsLeft = $<HTMLButtonElement>("#sessionTabsLeft");
+const sessionTabsRight = $<HTMLButtonElement>("#sessionTabsRight");
 const contextsElement = $("#contexts");
 const banner = $("#banner");
 const mentionMenu = $("#mentionMenu");
@@ -84,6 +93,8 @@ const USAGE_RING_LEN = 2 * Math.PI * 15;
 const itemElements = new Map<string, HTMLElement>();
 const itemData = new Map<string, ChatItem>();
 let session: SessionSummary | undefined;
+/** Session id the transcript DOM was built for; guards stale `item.*` during tab switches. */
+let transcriptSessionId: string | null = null;
 let contexts: ContextChip[] = [];
 /** DOM range of the active `@query`, set when the file picker opens. */
 let pendingMentionRange: Range | undefined;
@@ -93,10 +104,26 @@ let mentionActiveIndex = 0;
 let mentionSearchTimer: ReturnType<typeof setTimeout> | undefined;
 let slashCommands: SlashCommand[] = [];
 let compactChat = false;
+let openTabs: OpenSessionTab[] = [];
+let sessionTabTip: HTMLDivElement | undefined;
+/** Active session whose composer is shown; draft text is kept per session id. */
+let composerBoundSessionId: string | null | undefined;
+const composerDraftBySession = new Map<string, string>();
+const attachmentBarBySession = new Map<string, ContextChip[]>();
+let hostConnecting = false;
+let hostSessionLoading: string | undefined;
 let commandResults: SlashCommand[] = [];
 let commandActiveIndex = 0;
+let userMessageNavIndex = -1;
+let transcriptRenderGeneration = 0;
 
 /* ------------------------------- helpers -------------------------------- */
+
+function scrollIntoViewIfSupported(element: Element | null | undefined, options?: ScrollIntoViewOptions): void {
+  if (element && typeof (element as HTMLElement).scrollIntoView === "function") {
+    (element as HTMLElement).scrollIntoView(options);
+  }
+}
 
 function escapeHtml(value: string): string {
   return value
@@ -302,6 +329,23 @@ function renderUsageRing(usage: SessionUsage | undefined, connected: boolean): v
 
 function isEditWithDiffs(item: Extract<ChatItem, { kind: "tool" }>): boolean {
   return item.toolKind === "edit" && item.diffs.length > 0;
+}
+
+/** Which DOM shape `renderItem` uses for a tool; must match `patchItem` replace logic. */
+function toolDomPresentation(item: Extract<ChatItem, { kind: "tool" }>): string {
+  if (item.toolKind === "think") {
+    return "think";
+  }
+  if (isEditWithDiffs(item)) {
+    return "edit-flat";
+  }
+  if (isFlatPathTool(item.toolKind) || isFlatFetchTool(item.toolKind)) {
+    return "path-flat";
+  }
+  if (item.toolKind === "edit") {
+    return "edit-pending";
+  }
+  return "collapsible";
 }
 
 function renderPathToolCard(item: Extract<ChatItem, { kind: "tool" }>): string {
@@ -542,13 +586,21 @@ function renderItem(item: ChatItem): HTMLElement {
 
   switch (item.kind) {
     case "user": {
-      element.innerHTML = `
-        <div class="bubble">
-          ${item.contexts.length > 0 ? `<div class="msg-contexts">${item.contexts
-            .map((context) => `<span class="chip">${escapeHtml(context.label)}</span>`)
-            .join("")}</div>` : ""}
-          <div class="user-text">${escapeHtml(item.text)}</div>
-        </div>`;
+      const bubble = document.createElement("div");
+      bubble.className = "bubble";
+      if (item.contexts.length > 0) {
+        const contextWrap = document.createElement("div");
+        contextWrap.className = "msg-contexts";
+        for (const attachment of item.contexts) {
+          contextWrap.appendChild(createCtxChipElement(userAttachmentToChip(attachment)));
+        }
+        bubble.appendChild(contextWrap);
+      }
+      const textEl = document.createElement("div");
+      textEl.className = "user-text";
+      textEl.textContent = item.text;
+      bubble.appendChild(textEl);
+      element.appendChild(bubble);
       break;
     }
     case "assistant": {
@@ -752,7 +804,71 @@ function flushPendingDeltaRenders(): void {
   }
 }
 
-function setTranscript(items: ChatItem[]): void {
+function userMessageElements(): HTMLElement[] {
+  return [...transcript.querySelectorAll<HTMLElement>(".item-user")];
+}
+
+function highlightUserMessageNavTarget(element: HTMLElement | undefined): void {
+  for (const entry of transcript.querySelectorAll<HTMLElement>(".item-user-nav-target")) {
+    entry.classList.remove("item-user-nav-target");
+  }
+  element?.classList.add("item-user-nav-target");
+}
+
+/** Live tail: following the newest part of the transcript (not pinned to a user bubble). */
+function isUserMessageNavAtLiveTail(): boolean {
+  return userMessageNavIndex < 0;
+}
+
+function enterUserMessageLiveTail(): void {
+  userMessageNavIndex = -1;
+  highlightUserMessageNavTarget(undefined);
+  scrollToBottom();
+  updateUserMessageNavButtons();
+}
+
+function updateUserMessageNavButtons(): void {
+  const count = userMessageElements().length;
+  if (count === 0) {
+    userMsgPrev.disabled = true;
+    userMsgNext.disabled = true;
+    return;
+  }
+  if (isUserMessageNavAtLiveTail()) {
+    userMsgPrev.disabled = false;
+    userMsgNext.disabled = true;
+    return;
+  }
+  userMsgPrev.disabled = userMessageNavIndex <= 0;
+  userMsgNext.disabled = false;
+}
+
+function resetUserMessageNav(): void {
+  userMessageNavIndex = -1;
+  highlightUserMessageNavTarget(undefined);
+  updateUserMessageNavButtons();
+}
+
+function goToUserMessage(index: number): void {
+  const users = userMessageElements();
+  if (users.length === 0) {
+    resetUserMessageNav();
+    return;
+  }
+  const next = Math.max(0, Math.min(index, users.length - 1));
+  userMessageNavIndex = next;
+  const target = users[next];
+  highlightUserMessageNavTarget(target);
+  scrollIntoViewIfSupported(target, { behavior: "smooth", block: "start" });
+  updateUserMessageNavButtons();
+}
+
+function transcriptMatchesSession(): boolean {
+  const sid = session?.sessionId ?? null;
+  return sid === transcriptSessionId;
+}
+
+function applyTranscript(items: ChatItem[]): void {
   pendingDeltaIds.clear();
   itemElements.clear();
   itemData.clear();
@@ -765,7 +881,23 @@ function setTranscript(items: ChatItem[]): void {
     fragment.appendChild(element);
   }
   transcript.appendChild(fragment);
+  resetUserMessageNav();
   scrollToBottom();
+}
+
+function setTranscript(items: ChatItem[]): void {
+  const generation = ++transcriptRenderGeneration;
+  const run = (): void => {
+    if (generation !== transcriptRenderGeneration) {
+      return;
+    }
+    applyTranscript(items);
+  };
+  if (items.length > 40) {
+    requestAnimationFrame(run);
+  } else {
+    run();
+  }
 }
 
 function addItem(item: ChatItem): void {
@@ -773,6 +905,10 @@ function addItem(item: ChatItem): void {
   const element = renderItem(item);
   itemElements.set(item.id, element);
   transcript.appendChild(element);
+  if (item.kind === "user" && userMessageNavIndex >= 0) {
+    userMessageNavIndex += 1;
+  }
+  updateUserMessageNavButtons();
   scrollToBottom();
 }
 
@@ -808,9 +944,7 @@ function patchItem(id: string, patch: Partial<ChatItem>): void {
       updateThinkTool(element, merged);
       return;
     }
-    const wasFlat = isEditWithDiffs(current);
-    const nowFlat = isEditWithDiffs(merged);
-    if (wasFlat === nowFlat) {
+    if (toolDomPresentation(current) === toolDomPresentation(merged)) {
       updateTool(element, merged);
       return;
     }
@@ -884,10 +1018,273 @@ function scrollToBottom(): void {
 }
 
 
+function formatTabTime(ms: number | undefined): string {
+  if (!ms) {
+    return "—";
+  }
+  try {
+    return new Date(ms).toLocaleString();
+  } catch {
+    return "—";
+  }
+}
+
+function usageTabLine(usage: SessionUsage | undefined): string | undefined {
+  if (!usage) {
+    return undefined;
+  }
+  const pct = Math.round((usage.used / usage.size) * 100);
+  if (usage.kind === "plan") {
+    return `Plan usage ~${pct}%`;
+  }
+  return `Context ${pct}% (${usage.used.toLocaleString()} / ${usage.size.toLocaleString()})`;
+}
+
+function hideSessionTabTip(): void {
+  sessionTabTip?.remove();
+  sessionTabTip = undefined;
+}
+
+function showSessionTabTip(tab: OpenSessionTab, anchor: HTMLElement): void {
+  hideSessionTabTip();
+  const rect = anchor.getBoundingClientRect();
+  const tip = document.createElement("div");
+  tip.className = "session-tab-tip";
+  tip.setAttribute("role", "tooltip");
+  const lines: { label: string; value: string }[] = [
+    { label: "Opened", value: formatTabTime(tab.openedAt) },
+    { label: "Updated", value: tab.updatedAt ? formatTabTime(Date.parse(tab.updatedAt)) : "—" },
+    { label: "Workspace", value: tab.workspace ?? "—" },
+  ];
+  if (tab.model) {
+    lines.push({ label: "Model", value: tab.model });
+  }
+  if (tab.mode) {
+    lines.push({ label: "Mode", value: tab.mode });
+  }
+  const usageLine = usageTabLine(tab.usage);
+  if (usageLine) {
+    lines.push({ label: "Usage", value: usageLine });
+  }
+  const rows = lines
+    .map(
+      (line) => `<dt>${escapeHtml(line.label)}</dt><dd>${escapeHtml(line.value)}</dd>`,
+    )
+    .join("");
+  tip.innerHTML = `<div class="session-tab-tip-title">${escapeHtml(tab.title)}</div><dl>${rows}</dl>`;
+  document.body.appendChild(tip);
+  const tipRect = tip.getBoundingClientRect();
+  const gap = 8;
+  let left = rect.left + rect.width / 2 - tipRect.width / 2;
+  let top = rect.bottom + gap;
+  left = Math.max(gap, Math.min(left, window.innerWidth - tipRect.width - gap));
+  top = Math.max(gap, Math.min(top, window.innerHeight - tipRect.height - gap));
+  tip.style.left = `${left}px`;
+  tip.style.top = `${top}px`;
+  sessionTabTip = tip;
+}
+
+function sessionTabIndicatorAtStart(): boolean {
+  const platform = navigator.platform ?? "";
+  const ua = navigator.userAgent ?? "";
+  return /Mac|iPhone|iPad|iPod/i.test(platform) || /Macintosh/i.test(ua);
+}
+
+function bannerDismissHtml(): string {
+  return `<button type="button" class="ghost banner-dismiss" data-banner-action="dismiss" aria-label="Dismiss" title="Dismiss">${icon("close")}</button>`;
+}
+
+function refreshSessionLoaderOverlay(hasError = false): void {
+  if (hasError) {
+    sessionLoader.classList.add("hidden");
+    sessionLoader.setAttribute("aria-busy", "false");
+    transcript.classList.remove("transcript-behind-loader");
+    return;
+  }
+  const label = hostSessionLoading ?? (hostConnecting ? "Connecting to agent…" : undefined);
+  if (!label) {
+    sessionLoader.classList.add("hidden");
+    sessionLoader.setAttribute("aria-busy", "false");
+    transcript.classList.remove("transcript-behind-loader");
+    return;
+  }
+  sessionLoader.classList.remove("hidden");
+  sessionLoader.setAttribute("aria-busy", "true");
+  sessionLoaderText.textContent = label;
+  transcript.classList.add("transcript-behind-loader");
+}
+
+function saveComposerDraftForSession(sessionId: string | null | undefined): void {
+  if (!sessionId) {
+    return;
+  }
+  composerDraftBySession.set(sessionId, input.innerHTML);
+}
+
+function restoreComposerDraftForSession(sessionId: string | null | undefined): void {
+  clearComposer(input);
+  const saved = sessionId ? composerDraftBySession.get(sessionId) : undefined;
+  if (saved) {
+    input.innerHTML = saved;
+    syncComposerEmptyState(input);
+  }
+  resizeComposer(input);
+}
+
+function saveAttachmentBarForSession(sessionId: string | null | undefined): void {
+  if (sessionId) {
+    attachmentBarBySession.set(sessionId, contexts);
+  }
+}
+
+function restoreAttachmentBarForSession(sessionId: string | null | undefined): void {
+  if (!sessionId) {
+    renderContexts([]);
+    return;
+  }
+  const saved = attachmentBarBySession.get(sessionId);
+  renderContexts(saved ?? []);
+}
+
+function switchComposerSession(nextSessionId: string | null | undefined): void {
+  if (composerBoundSessionId === nextSessionId) {
+    return;
+  }
+  saveComposerDraftForSession(composerBoundSessionId);
+  saveAttachmentBarForSession(composerBoundSessionId);
+  composerBoundSessionId = nextSessionId;
+  restoreComposerDraftForSession(nextSessionId);
+  restoreAttachmentBarForSession(nextSessionId);
+}
+
+function sessionTabInnerHtml(tab: OpenSessionTab, stateClass: string): string {
+  const indicator = `<span class="session-tab-indicator">
+    <span class="session-tab-state ${stateClass}" aria-hidden="true"></span>
+    <button type="button" class="ghost session-tab-close" aria-label="Close session" title="Close session">${icon("close")}</button>
+  </span>`;
+  const label = `<span class="session-tab-label">${escapeHtml(tab.title)}</span>`;
+  return sessionTabIndicatorAtStart() ? `${indicator}${label}` : `${label}${indicator}`;
+}
+
+function wireSessionTabButton(tabElement: HTMLElement, tab: OpenSessionTab): void {
+  tabElement.classList.add(sessionTabIndicatorAtStart() ? "session-tab-indicator-start" : "session-tab-indicator-end");
+  tabElement.title = "";
+  tabElement.addEventListener("click", (event) => {
+    if ((event.target as HTMLElement).closest(".session-tab-close")) {
+      return;
+    }
+    if (tab.sessionId === session?.sessionId) {
+      return;
+    }
+    saveComposerDraftForSession(session?.sessionId ?? null);
+    markActiveSessionTab(tab.sessionId);
+    post({ type: "loadSession", sessionId: tab.sessionId });
+  });
+  tabElement.querySelector<HTMLButtonElement>(".session-tab-close")?.addEventListener("click", (event) => {
+    event.stopPropagation();
+    hideSessionTabTip();
+    composerDraftBySession.delete(tab.sessionId);
+    attachmentBarBySession.delete(tab.sessionId);
+    const closingId = tab.sessionId;
+    const wasActive = session?.sessionId === closingId;
+    if (wasActive) {
+      openTabs = openTabs.filter((entry) => entry.sessionId !== closingId);
+      renderOpenTabs(openTabs);
+    }
+    post({ type: "closeSession", sessionId: closingId });
+  });
+  tabElement.addEventListener("mouseenter", () => showSessionTabTip(tab, tabElement));
+  tabElement.addEventListener("mouseleave", hideSessionTabTip);
+  tabElement.addEventListener("focus", () => showSessionTabTip(tab, tabElement));
+  tabElement.addEventListener("blur", hideSessionTabTip);
+}
+
+function updateSessionTabsScrollButtons(): void {
+  const element = sessionTabsElement;
+  const atStart = element.scrollLeft <= 1;
+  const atEnd = element.scrollLeft + element.clientWidth >= element.scrollWidth - 1;
+  sessionTabsLeft.disabled = atStart || element.scrollWidth <= element.clientWidth;
+  sessionTabsRight.disabled = atEnd || element.scrollWidth <= element.clientWidth;
+}
+
+/** Highlight a tab before the host answers — makes cached switches feel instant. */
+function markActiveSessionTab(sessionId: string): void {
+  const tab = openTabs.find((entry) => entry.sessionId === sessionId);
+  if (!tab) {
+    return;
+  }
+  if (session) {
+    session = { ...session, sessionId, title: tab.title };
+  }
+  sessionTabsElement.querySelectorAll<HTMLElement>(".session-tab").forEach((button) => {
+    const id = button.dataset.sessionId;
+    const active = id === sessionId;
+    button.classList.toggle("active", active);
+    button.setAttribute("aria-selected", active ? "true" : "false");
+    button.tabIndex = active ? 0 : -1;
+  });
+}
+
+function renderOpenTabs(tabs: OpenSessionTab[]): void {
+  openTabs = tabs;
+  const activeId = session?.sessionId ?? undefined;
+  const signature = tabs.map((tab) => `${tab.sessionId}:${tab.title}:${tab.busy}:${tab.connecting}`).join("|");
+  if (sessionTabsElement.dataset.signature === signature && sessionTabsElement.childElementCount === tabs.length) {
+    sessionTabsElement.querySelectorAll<HTMLElement>(".session-tab").forEach((button) => {
+      const id = button.dataset.sessionId;
+      const tab = tabs.find((entry) => entry.sessionId === id);
+      button.classList.toggle("active", id === activeId);
+      button.setAttribute("aria-selected", id === activeId ? "true" : "false");
+      button.tabIndex = id === activeId ? 0 : -1;
+      if (tab) {
+        const stateClass = tab.connecting ? "connecting" : tab.busy ? "busy" : "idle";
+        const stateEl = button.querySelector<HTMLElement>(".session-tab-state");
+        if (stateEl) {
+          stateEl.className = `session-tab-state ${stateClass}`;
+        }
+        const labelEl = button.querySelector<HTMLElement>(".session-tab-label");
+        if (labelEl) {
+          labelEl.textContent = tab.title;
+        }
+      }
+    });
+    updateSessionTabsScrollButtons();
+    return;
+  }
+  sessionTabsElement.dataset.signature = signature;
+  sessionTabsElement.textContent = "";
+  if (tabs.length === 0) {
+    updateSessionTabsScrollButtons();
+    return;
+  }
+  for (const tab of tabs) {
+    const tabElement = document.createElement("div");
+    tabElement.className = "session-tab";
+    tabElement.dataset.sessionId = tab.sessionId;
+    tabElement.setAttribute("role", "tab");
+    tabElement.setAttribute("aria-selected", tab.sessionId === activeId ? "true" : "false");
+    tabElement.tabIndex = tab.sessionId === activeId ? 0 : -1;
+    if (tab.sessionId === activeId) {
+      tabElement.classList.add("active");
+    }
+    const stateClass = tab.connecting ? "connecting" : tab.busy ? "busy" : "idle";
+    tabElement.innerHTML = sessionTabInnerHtml(tab, stateClass);
+    wireSessionTabButton(tabElement, tab);
+    sessionTabsElement.appendChild(tabElement);
+  }
+  const active = sessionTabsElement.querySelector<HTMLElement>(`.session-tab[data-session-id="${activeId ?? ""}"]`);
+  scrollIntoViewIfSupported(active, { inline: "nearest", block: "nearest" });
+  updateSessionTabsScrollButtons();
+}
+
 function renderSession(next: SessionSummary): void {
   session = next;
-  titleElement.textContent = next.title || "Cursor Agent";
-  titleElement.title = next.sessionId ?? "not connected";
+  if (next.sessionId) {
+    openTabs = openTabs.map((tab) =>
+      tab.sessionId === next.sessionId ? { ...tab, title: next.title } : tab,
+    );
+    renderOpenTabs(openTabs);
+  }
   renderComposerPicker(
     modeButton,
     modeMenu,
@@ -960,7 +1357,61 @@ function renderComposerPicker(
   });
 }
 
-function createCtxChipElement(chip: ContextChip, onRemove: () => void): HTMLElement {
+let imagePreviewBound = false;
+
+function bindImagePreview(): void {
+  if (imagePreviewBound) {
+    return;
+  }
+  imagePreviewBound = true;
+  const overlay = document.getElementById("imagePreview");
+  const img = document.getElementById("imagePreviewImg") as HTMLImageElement | null;
+  const closeBtn = document.getElementById("imagePreviewClose");
+  const close = (): void => {
+    overlay?.classList.add("hidden");
+    if (img) {
+      img.removeAttribute("src");
+    }
+  };
+  closeBtn?.addEventListener("click", close);
+  overlay?.addEventListener("click", (event) => {
+    if (event.target === overlay) {
+      close();
+    }
+  });
+  window.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && overlay && !overlay.classList.contains("hidden")) {
+      close();
+    }
+  });
+}
+
+function openImagePreview(src: string): void {
+  bindImagePreview();
+  const overlay = document.getElementById("imagePreview");
+  const img = document.getElementById("imagePreviewImg") as HTMLImageElement | null;
+  if (!overlay || !img) {
+    return;
+  }
+  img.src = src;
+  overlay.classList.remove("hidden");
+}
+
+function userAttachmentToChip(attachment: UserMessageAttachment): ContextChip {
+  const kind = attachment.kind ?? "file";
+  return {
+    id: "user-msg-ctx",
+    kind,
+    label: attachment.label,
+    ...(attachment.detail ? { detail: attachment.detail } : {}),
+    ...(attachment.path ? { path: attachment.path } : {}),
+    ...(attachment.range ? { range: attachment.range } : {}),
+    ...(attachment.mimeType ? { mimeType: attachment.mimeType } : {}),
+    ...(attachment.text ? { text: attachment.text } : {}),
+  };
+}
+
+function createCtxChipElement(chip: ContextChip, onRemove?: () => void): HTMLElement {
   const element = document.createElement("span");
   element.className = `chip ctx-chip kind-${chip.kind}`;
   element.title = chip.detail ?? chip.label;
@@ -976,7 +1427,15 @@ function createCtxChipElement(chip: ContextChip, onRemove: () => void): HTMLElem
     const line = chip.detail ?? chip.label;
     body = `${icon(chipIcon)}<span class="ctx-label">${escapeHtml(line)}</span>`;
   }
-  element.innerHTML = `${thumb}${body}<button class="chip-remove" aria-label="Remove">${icon("close")}</button>`;
+  const removeHtml = onRemove ? `<button class="chip-remove" aria-label="Remove">${icon("close")}</button>` : "";
+  element.innerHTML = `${thumb}${body}${removeHtml}`;
+  const thumbEl = element.querySelector<HTMLImageElement>(".ctx-thumb");
+  if (thumbEl) {
+    thumbEl.addEventListener("click", (event) => {
+      event.stopPropagation();
+      openImagePreview(thumbEl.src);
+    });
+  }
   element.querySelector(".ctx-label")?.addEventListener("click", () => {
     if (!chip.path) {
       return;
@@ -987,14 +1446,16 @@ function createCtxChipElement(chip: ContextChip, onRemove: () => void): HTMLElem
       ...(chip.range ? { line: chip.range.start, endLine: chip.range.end } : {}),
     });
   });
-  const removeButton = element.querySelector<HTMLButtonElement>(".chip-remove");
-  removeButton?.addEventListener("mousedown", (event) => {
-    event.preventDefault();
-  });
-  removeButton?.addEventListener("click", (event) => {
-    event.stopPropagation();
-    onRemove();
-  });
+  if (onRemove) {
+    const removeButton = element.querySelector<HTMLButtonElement>(".chip-remove");
+    removeButton?.addEventListener("mousedown", (event) => {
+      event.preventDefault();
+    });
+    removeButton?.addEventListener("click", (event) => {
+      event.stopPropagation();
+      onRemove();
+    });
+  }
   return element;
 }
 
@@ -1029,10 +1490,14 @@ function composerChanged(): void {
   syncComposerEmptyState(input);
   resizeComposer(input);
   scheduleComposerMenus();
+  saveComposerDraftForSession(session?.sessionId ?? null);
 }
 
 function renderContexts(next: ContextChip[]): void {
   contexts = next;
+  if (session?.sessionId) {
+    attachmentBarBySession.set(session.sessionId, next.map((chip) => ({ ...chip })));
+  }
   contextsElement.textContent = "";
   if (next.length === 0) {
     contextsElement.classList.add("hidden");
@@ -1067,7 +1532,7 @@ function showBanner(text: string | undefined, kind: "error" | "info" = "info"): 
   }
   banner.classList.remove("hidden");
   banner.className = `banner ${kind}`;
-  banner.textContent = text;
+  banner.innerHTML = `<span class="banner-text">${escapeHtml(text)}</span>${bannerDismissHtml()}`;
 }
 
 /** Error banner with recovery actions, mirroring the chat UI's error rows. */
@@ -1078,12 +1543,15 @@ function showError(text: string): void {
     <span class="banner-actions">
       <button class="link-btn" data-banner-action="retry">Retry</button>
       <button class="link-btn" data-banner-action="log">Show Log</button>
-    </span>`;
+    </span>
+    ${bannerDismissHtml()}`;
 }
 
 banner.addEventListener("click", (event) => {
   const action = (event.target as HTMLElement).closest<HTMLElement>("[data-banner-action]")?.dataset.bannerAction;
-  if (action === "retry") {
+  if (action === "dismiss") {
+    hideBanner();
+  } else if (action === "retry") {
     hideBanner();
     post({ type: "retry" });
   } else if (action === "log") {
@@ -1131,13 +1599,52 @@ function renderSessions(sessions: { sessionId: string; title: string; updatedAt?
 
 /* -------------------------------- events --------------------------------- */
 
+transcriptTop.addEventListener("click", () => {
+  transcript.scrollTo({ top: 0, behavior: "smooth" });
+});
+
+transcriptBottom.addEventListener("click", () => {
+  enterUserMessageLiveTail();
+});
+
+userMsgPrev.addEventListener("click", () => {
+  const users = userMessageElements();
+  if (users.length === 0) {
+    return;
+  }
+  if (isUserMessageNavAtLiveTail()) {
+    goToUserMessage(users.length - 1);
+    return;
+  }
+  goToUserMessage(userMessageNavIndex - 1);
+});
+
+userMsgNext.addEventListener("click", () => {
+  const users = userMessageElements();
+  if (users.length === 0) {
+    return;
+  }
+  if (isUserMessageNavAtLiveTail()) {
+    return;
+  }
+  if (userMessageNavIndex >= users.length - 1) {
+    enterUserMessageLiveTail();
+    return;
+  }
+  goToUserMessage(userMessageNavIndex + 1);
+});
+
 sendButton.addEventListener("click", () => {
   const { text, mentions } = serializeComposer(input);
   if (text.length === 0 && mentions.length === 0) {
     return;
   }
   post({ type: "send", text, ...(mentions.length > 0 ? { mentions } : {}) });
+  enterUserMessageLiveTail();
   clearComposer(input);
+  if (session?.sessionId) {
+    composerDraftBySession.set(session.sessionId, "");
+  }
   resizeComposer(input);
 });
 
@@ -1328,7 +1835,7 @@ function syncMentionActiveRow(): void {
   rows.forEach((row, i) => {
     row.classList.toggle("active", i === index);
   });
-  rows[index]?.scrollIntoView({ block: "nearest" });
+  scrollIntoViewIfSupported(rows[index] ?? null, { block: "nearest" });
 }
 
 function pickMention(file: FileSearchEntry): void {
@@ -1497,6 +2004,14 @@ $("#sessionsButton").addEventListener("click", () => {
 $("#newButton").addEventListener("click", () => post({ type: "newSession" }));
 $("#settingsButton").addEventListener("click", () => post({ type: "openSettings" }));
 
+sessionTabsLeft.addEventListener("click", () => {
+  sessionTabsElement.scrollBy({ left: -120, behavior: "smooth" });
+});
+sessionTabsRight.addEventListener("click", () => {
+  sessionTabsElement.scrollBy({ left: 120, behavior: "smooth" });
+});
+sessionTabsElement.addEventListener("scroll", () => updateSessionTabsScrollButtons(), { passive: true });
+
 document.addEventListener("click", (event) => {
   if (!sessionMenu.contains(event.target as Node) && !$("#sessionsButton").contains(event.target as Node)) {
     sessionMenu.classList.add("hidden");
@@ -1601,36 +2116,60 @@ function handleHostMessage(message: HostMessage): void {
   switch (message.type) {
     case "state": {
       const state = message.state;
+      const sessionId = state.session.sessionId ?? null;
       setCompactChat(state.compactChat ?? false);
+      openTabs = state.openTabs ?? [];
+      renderOpenTabs(openTabs);
       renderSession(state.session);
+      switchComposerSession(sessionId);
       renderContexts(state.contexts);
-      clearComposer(input);
-      resizeComposer(input);
+      transcriptSessionId = sessionId;
       setTranscript(state.items);
       setBusy(state.busy);
       renderSessions(state.sessions);
+      hostConnecting = state.connecting;
+      hostSessionLoading = state.sessionLoading;
       if (state.error) {
+        refreshSessionLoaderOverlay(true);
         showError(state.error);
-      } else if (state.connecting) {
-        showBanner("Starting cursor-agent…");
       } else {
         hideBanner();
+        refreshSessionLoaderOverlay(false);
       }
       break;
     }
-    case "session":
+    case "session": {
+      const nextSessionId = message.session.sessionId ?? null;
+      switchComposerSession(nextSessionId);
       renderSession(message.session);
+      if (nextSessionId !== transcriptSessionId) {
+        transcriptSessionId = nextSessionId;
+        setTranscript([]);
+      }
       break;
+    }
     case "item.add":
+      if (!transcriptMatchesSession()) {
+        break;
+      }
       addItem(message.item);
       break;
     case "item.patch":
+      if (!transcriptMatchesSession()) {
+        break;
+      }
       patchItem(message.id, message.patch);
       break;
     case "item.remove":
+      if (!transcriptMatchesSession()) {
+        break;
+      }
       removeItem(message.id);
       break;
     case "item.delta": {
+      if (!transcriptMatchesSession()) {
+        break;
+      }
       const element = itemElements.get(message.id);
       const item = itemData.get(message.id);
       if (!element || !item) {
@@ -1645,6 +2184,12 @@ function handleHostMessage(message: HostMessage): void {
     }
     case "busy":
       setBusy(message.busy);
+      if (session?.sessionId && openTabs.length > 0) {
+        openTabs = openTabs.map((tab) =>
+          tab.sessionId === session?.sessionId ? { ...tab, busy: message.busy } : tab,
+        );
+        renderOpenTabs(openTabs);
+      }
       break;
     case "contexts":
       renderContexts(message.contexts);
@@ -1652,20 +2197,37 @@ function handleHostMessage(message: HostMessage): void {
     case "sessions":
       renderSessions(message.sessions);
       break;
+    case "sessionLoading":
+      hostSessionLoading = message.active ? message.label : undefined;
+      refreshSessionLoaderOverlay(false);
+      break;
+    case "openTabs": {
+      const known = new Set(message.tabs.map((tab) => tab.sessionId));
+      for (const id of composerDraftBySession.keys()) {
+        if (!known.has(id)) {
+          composerDraftBySession.delete(id);
+          attachmentBarBySession.delete(id);
+        }
+      }
+      renderOpenTabs(message.tabs);
+      break;
+    }
     case "notice":
       if (message.level === "error") {
+        refreshSessionLoaderOverlay(true);
         showError(message.text);
       } else {
         showBanner(message.text, "info");
       }
       break;
     case "error":
+      refreshSessionLoaderOverlay(true);
       showError(message.text);
       break;
     case "cleared":
+      transcriptSessionId = session?.sessionId ?? null;
       setTranscript([]);
-      clearComposer(input);
-      resizeComposer(input);
+      resetUserMessageNav();
       break;
     case "inlineMentionAdded": {
       const token = createComposerMentionToken(message.chip);
@@ -1714,6 +2276,7 @@ function handleHostMessage(message: HostMessage): void {
 }
 
 post({ type: "ready" });
+resetUserMessageNav();
 setBusy(false);
 syncComposerEmptyState(input);
 resizeComposer(input);

@@ -37,9 +37,13 @@ export function renderChatHtml(webview: vscode.Webview, extensionUri: vscode.Uri
 </head>
 <body>
   <div id="app">
-    <header>
-      <div id="title">Cursor Agent</div>
-      <div class="header-actions">
+    <header class="session-topbar">
+      <div class="session-topbar-tabs" id="sessionTabsWrap">
+        <div id="sessionTabs" class="session-tabs" role="tablist" aria-orientation="horizontal"></div>
+        <button type="button" class="ghost session-topbar-scroll session-topbar-scroll-left" id="sessionTabsLeft" title="Scroll left" aria-label="Scroll sessions left"><span class="codicon codicon-chevron-left"></span></button>
+        <button type="button" class="ghost session-topbar-scroll session-topbar-scroll-right" id="sessionTabsRight" title="Scroll right" aria-label="Scroll sessions right"><span class="codicon codicon-chevron-right"></span></button>
+      </div>
+      <div class="session-topbar-actions">
         <div id="usageWrap" class="usage-wrap hidden" tabindex="0" aria-label="Usage">
           <svg id="usageRing" class="usage-ring" viewBox="0 0 36 36" aria-hidden="true">
             <circle class="usage-ring-track" cx="18" cy="18" r="15" fill="none" stroke-width="2.5" />
@@ -48,17 +52,31 @@ export function renderChatHtml(webview: vscode.Webview, extensionUri: vscode.Uri
           <span id="usagePct" class="usage-pct" aria-hidden="true"></span>
           <div id="usageTip" class="usage-tip hidden" role="tooltip"></div>
         </div>
-        <button class="ghost" id="sessionsButton" title="Sessions" aria-label="Sessions"><span class="codicon codicon-history"></span></button>
-        <button class="ghost" id="newButton" title="New Session" aria-label="New Session"><span class="codicon codicon-add"></span></button>
+        <button class="ghost" id="sessionsButton" title="Session history" aria-label="Session history"><span class="codicon codicon-history"></span></button>
+        <button class="ghost" id="newButton" title="New session" aria-label="New session"><span class="codicon codicon-add"></span></button>
         <button class="ghost" id="settingsButton" title="Settings" aria-label="Settings"><span class="codicon codicon-gear"></span></button>
       </div>
       <div id="sessionMenu" class="menu hidden"></div>
     </header>
     <div id="banner" class="banner hidden"></div>
-    <main id="transcript" role="log" aria-live="polite"></main>
+    <div class="transcript-wrap">
+      <div id="sessionLoader" class="session-loader hidden" aria-busy="false" aria-live="polite">
+        <div class="session-loader-panel">
+          <span class="session-loader-spinner codicon codicon-loading" aria-hidden="true"></span>
+          <p id="sessionLoaderText" class="session-loader-text"></p>
+          <div class="session-loader-skeleton" aria-hidden="true">
+            <div class="skel-row skel-user"></div>
+            <div class="skel-row skel-assist"></div>
+            <div class="skel-row skel-assist skel-short"></div>
+          </div>
+        </div>
+      </div>
+      <main id="transcript" role="log" aria-live="polite"></main>
+    </div>
     <footer class="composer">
       <div class="composer-box">
         <div id="contexts" class="composer-contexts hidden" aria-label="Attachments"></div>
+        <div class="composer-body">
         <div class="composer-input-wrap">
           <div id="commandMenu" class="mention-menu command-menu hidden" role="listbox" aria-label="Slash commands"></div>
           <div id="mentionMenu" class="mention-menu hidden" role="listbox" aria-label="File mentions"></div>
@@ -73,6 +91,13 @@ export function renderChatHtml(webview: vscode.Webview, extensionUri: vscode.Uri
               aria-label="Message"
             ></div>
           </div>
+        </div>
+        <div class="composer-user-nav" aria-label="Transcript navigation">
+          <button type="button" class="ghost composer-user-nav-btn" id="transcriptTop" title="Scroll to top" aria-label="Scroll to top"><span class="composer-nav-stack" aria-hidden="true"><span class="composer-nav-rule"></span><span class="codicon codicon-chevron-up"></span></span></button>
+          <button type="button" class="ghost composer-user-nav-btn" id="userMsgPrev" title="Previous user message" aria-label="Previous user message"><span class="codicon codicon-chevron-up"></span></button>
+          <button type="button" class="ghost composer-user-nav-btn" id="userMsgNext" title="Next user message" aria-label="Next user message"><span class="codicon codicon-chevron-down"></span></button>
+          <button type="button" class="ghost composer-user-nav-btn" id="transcriptBottom" title="Scroll to bottom" aria-label="Scroll to bottom"><span class="composer-nav-stack" aria-hidden="true"><span class="codicon codicon-chevron-down"></span><span class="composer-nav-rule"></span></span></button>
+        </div>
         </div>
         <div class="composer-row">
           <div class="composer-picker">
@@ -93,6 +118,10 @@ export function renderChatHtml(webview: vscode.Webview, extensionUri: vscode.Uri
         </div>
       </div>
     </footer>
+    <div id="imagePreview" class="image-preview hidden" role="dialog" aria-modal="true" aria-label="Image preview">
+      <button type="button" class="ghost image-preview-close" id="imagePreviewClose" aria-label="Close preview"><span class="codicon codicon-close"></span></button>
+      <img id="imagePreviewImg" alt="" />
+    </div>
   </div>
   <script nonce="${cspNonce}" src="${scriptUri}"></script>
 </body>

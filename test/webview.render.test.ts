@@ -12,9 +12,13 @@ const requireFromTest = createRequire(path.join(process.cwd(), "test", "index.js
 
 const html = `<!DOCTYPE html><html><body>
   <div id="app">
-    <header>
-      <div id="title">Cursor Agent</div>
-      <div class="header-actions">
+    <header class="session-topbar">
+      <div class="session-topbar-tabs" id="sessionTabsWrap">
+        <div id="sessionTabs" class="session-tabs"></div>
+        <button type="button" class="ghost session-topbar-scroll session-topbar-scroll-left" id="sessionTabsLeft"></button>
+        <button type="button" class="ghost session-topbar-scroll session-topbar-scroll-right" id="sessionTabsRight"></button>
+      </div>
+      <div class="session-topbar-actions">
         <div id="usageWrap" class="usage-wrap hidden" tabindex="0">
           <svg id="usageRing" class="usage-ring" viewBox="0 0 36 36">
             <circle class="usage-ring-track" cx="18" cy="18" r="15" fill="none" stroke-width="2.5" />
@@ -28,10 +32,24 @@ const html = `<!DOCTYPE html><html><body>
       <div id="sessionMenu" class="menu hidden"></div>
     </header>
     <div id="banner" class="banner hidden"></div>
-    <main id="transcript"></main>
+    <div class="transcript-wrap">
+      <div id="sessionLoader" class="session-loader hidden" aria-busy="false">
+        <div class="session-loader-panel">
+          <span class="session-loader-spinner codicon codicon-loading"></span>
+          <p id="sessionLoaderText" class="session-loader-text"></p>
+          <div class="session-loader-skeleton" aria-hidden="true">
+            <div class="skel-row skel-user"></div>
+            <div class="skel-row skel-assist"></div>
+            <div class="skel-row skel-assist skel-short"></div>
+          </div>
+        </div>
+      </div>
+      <main id="transcript"></main>
+    </div>
     <footer class="composer">
       <div class="composer-box">
         <div id="contexts" class="composer-contexts hidden"></div>
+        <div class="composer-body">
         <div class="composer-input-wrap">
           <div id="commandMenu" class="mention-menu command-menu hidden"></div>
           <div id="mentionMenu" class="mention-menu hidden"></div>
@@ -45,6 +63,13 @@ const html = `<!DOCTYPE html><html><body>
               data-placeholder="Ask Cursor…"
             ></div>
           </div>
+        </div>
+        <div class="composer-user-nav">
+          <button type="button" class="ghost composer-user-nav-btn" id="transcriptTop"></button>
+          <button type="button" class="ghost composer-user-nav-btn" id="userMsgPrev"></button>
+          <button type="button" class="ghost composer-user-nav-btn" id="userMsgNext"></button>
+          <button type="button" class="ghost composer-user-nav-btn" id="transcriptBottom"></button>
+        </div>
         </div>
         <div class="composer-row">
           <div class="composer-picker">
@@ -112,6 +137,10 @@ const emptySession = {
   connected: true,
 };
 
+const defaultViewExtras = {
+  openTabs: [{ sessionId: "session-1", title: "Test chat", busy: false, openedAt: 1 }],
+};
+
 test("webview boots and asks the host for state", () => {
   assert.deepEqual(posted[0], { type: "ready" });
 });
@@ -126,6 +155,7 @@ test("renders markdown, tool cards, permission options and contexts", async () =
       sessions: [],
       connecting: false,
       compactChat: false,
+      ...defaultViewExtras,
       items: [
         { kind: "user", id: "u1", text: "hello", contexts: [{ label: "a.ts:1-2" }], at: 1 },
         { kind: "assistant", id: "a1", text: "**bold** and `code`", streaming: true, at: 2 },
@@ -158,7 +188,10 @@ test("renders markdown, tool cards, permission options and contexts", async () =
   });
   await tick();
 
-  assert.match(document.querySelector("#title")!.textContent ?? "", /Test chat/);
+  assert.match(
+    document.querySelector<HTMLElement>(".session-tab.active .session-tab-label")?.textContent ?? "",
+    /Test chat/,
+  );
   assert.equal(document.querySelector("#modeButton")!.getAttribute("data-value"), "agent");
   assert.equal(document.querySelector("#modelButton")!.getAttribute("data-value"), "default[]");
 
@@ -337,7 +370,7 @@ test("thinking block streams expanded then collapses with duration label", async
   });
   await tick();
   const details = transcript.querySelector<HTMLDetailsElement>("details.thinking");
-  assert.ok(details?.open, "thinking should expand while streaming");
+  assert.ok(!details?.open, "thinking stays collapsed by default");
   assert.match(details!.querySelector(".thinking-label")!.textContent ?? "", /Thinking/);
   assert.ok(details!.querySelector(".thinking-spinner"));
 
@@ -479,6 +512,40 @@ test("fetch tool shows URL only, not response body", async () => {
   assert.ok(!(transcript.textContent ?? "").includes("secret"));
 });
 
+test("tool patch from generic collapsible to read replaces flat card", async () => {
+  host({
+    type: "item.add",
+    item: {
+      kind: "tool",
+      id: "t-morph",
+      toolCallId: "call-morph",
+      title: "Tool",
+      toolKind: "other",
+      status: "in_progress",
+      diffs: [],
+      locations: [],
+      at: 1,
+    },
+  });
+  await tick();
+  assert.ok(transcript.querySelector("details.tool"), "starts collapsible");
+
+  host({
+    type: "item.patch",
+    id: "t-morph",
+    patch: {
+      toolKind: "read",
+      status: "completed",
+      title: "Read src/b.ts",
+      locations: [{ path: "/ws/src/morph-target.ts" }],
+    },
+  });
+  await tick();
+  const row = transcript.querySelector('[data-id="t-morph"]');
+  assert.ok(row?.classList.contains("item-tool-path-flat"), "should morph to flat read card");
+  assert.ok(!row?.querySelector("details.tool"), "collapsible shell should be gone");
+});
+
 test("read tool shows a file link only, not read content", async () => {
   host({
     type: "item.add",
@@ -500,7 +567,8 @@ test("read tool shows a file link only, not read content", async () => {
   assert.ok(tool, "read tool should use flat card");
   assert.ok(!tool!.querySelector("details.tool"), "read tool should not be a collapsible dump");
   assert.ok(!(transcript.textContent ?? "").includes("export const secret"), "read output should not render");
-  const button = transcript.querySelector<HTMLButtonElement>('.item-tool-path-flat [data-path="/ws/src/b.ts"]');
+  const row = transcript.querySelector('[data-id="t2"]');
+  const button = row?.querySelector<HTMLButtonElement>('[data-path="/ws/src/b.ts"]');
   assert.ok(button, "file link should exist");
   button!.click();
   assert.deepEqual(posted.at(-1), { type: "openFile", path: "/ws/src/b.ts", line: 7 });
@@ -517,6 +585,7 @@ test("error state shows retry and log actions", async () => {
       sessions: [],
       connecting: false,
       compactChat: false,
+      ...defaultViewExtras,
       error: "cursor-agent did not respond.",
     },
   });
@@ -535,7 +604,16 @@ test("error state shows retry and log actions", async () => {
 
   host({
     type: "state",
-    state: { ...emptySession, items: [], busy: false, contexts: [], sessions: [], connecting: false, compactChat: false },
+    state: {
+      ...defaultViewExtras,
+      session: emptySession,
+      items: [],
+      busy: false,
+      contexts: [],
+      sessions: [],
+      connecting: false,
+      compactChat: false,
+    },
   });
   await tick();
   assert.ok(document.querySelector("#banner")!.classList.contains("hidden"), "banner clears once connected");

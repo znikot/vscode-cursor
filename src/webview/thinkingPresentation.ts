@@ -11,8 +11,8 @@ export function thinkingSummaryLabel(item: Pick<ThinkingItem, "streaming" | "at"
   return "Thought";
 }
 
-export function thoughtBlockOpen(streaming: boolean): boolean {
-  return streaming;
+export function thoughtBlockOpen(_streaming: boolean): boolean {
+  return false;
 }
 
 /** Label for an explicit `think` tool card (same wording as streamed reasoning). */

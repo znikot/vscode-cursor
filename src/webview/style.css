@@ -27,6 +27,8 @@
 .codicon-error:before { content: "\ea87"; }
 .codicon-warning:before { content: "\ea6c"; }
 .codicon-chevron-right:before { content: "\eab6"; }
+.codicon-chevron-left:before { content: "\eab5"; }
+.codicon-chevron-up:before { content: "\eab7"; }
 .codicon-chevron-down:before { content: "\eab4"; }
 .codicon-file:before { content: "\ea7b"; }
 .codicon-edit:before { content: "\ea73"; }
@@ -44,6 +46,9 @@
 .codicon-folder:before { content: "\ea83"; }
 .codicon-diff:before { content: "\eae1"; }
 .codicon-arrow-right:before { content: "\ea9c"; }
+.codicon-arrow-left:before { content: "\ea9b"; }
+.codicon-arrow-up:before { content: "\ea99"; }
+.codicon-arrow-down:before { content: "\ea98"; }
 .codicon-comment-discussion:before { content: "\eac7"; }
 .codicon-play:before { content: "\eb2c"; }
 .codicon-circle-filled:before { content: "\ea71"; }
@@ -75,6 +80,251 @@ body {
   display: flex;
   flex-direction: column;
   height: 100vh;
+}
+
+.session-topbar {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  padding: 4px 4px;
+  border-bottom: 1px solid var(--vscode-chat-requestBorder, var(--vscode-panel-border));
+  position: relative;
+  min-height: 32px;
+  flex-shrink: 0;
+}
+
+.session-topbar-tabs {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+}
+
+.session-topbar-scroll {
+  position: absolute;
+  top: 50%;
+  z-index: 3;
+  transform: translateY(-50%);
+  padding: 1px 2px;
+  opacity: 0;
+  pointer-events: none;
+  background: var(--vscode-sideBar-background, var(--vscode-editor-background));
+  border: 1px solid var(--vscode-widget-border, var(--vscode-panel-border));
+  border-radius: 3px;
+  box-shadow: 0 1px 4px var(--vscode-widget-shadow, rgba(0, 0, 0, 0.28));
+}
+
+.session-topbar-scroll-left {
+  left: 2px;
+}
+
+.session-topbar-scroll-right {
+  right: 2px;
+}
+
+.session-topbar-tabs:hover .session-topbar-scroll:not(:disabled) {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.session-topbar-scroll:disabled {
+  display: none;
+}
+
+.session-topbar-actions {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 0;
+  padding-left: 3px;
+  border-left: 1px solid var(--vscode-chat-requestBorder, var(--vscode-panel-border));
+}
+
+.session-topbar .menu {
+  top: 100%;
+  right: 6px;
+  left: auto;
+}
+
+.session-topbar .usage-wrap {
+  margin-right: 2px;
+}
+
+.session-tabs {
+  flex: 1;
+  min-width: 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 3px;
+  padding: 0 1px;
+  scrollbar-width: none;
+}
+
+.session-tabs::-webkit-scrollbar {
+  display: none;
+}
+
+.session-tab {
+  width: 7.5rem;
+  max-width: 7.5rem;
+  height: 24px;
+  padding: 0 4px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--vscode-foreground);
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  position: relative;
+  flex-shrink: 0;
+  font-size: 11px;
+  font-weight: 500;
+  text-align: left;
+  outline: none;
+}
+
+.session-tab:focus-visible {
+  outline: 1px solid var(--vscode-focusBorder);
+  outline-offset: -1px;
+}
+
+.session-tab:hover {
+  background: var(--vscode-toolbar-hoverBackground, rgba(128, 128, 128, 0.2));
+}
+
+.session-tab.active {
+  background: var(--vscode-list-activeSelectionBackground);
+  color: var(--vscode-list-activeSelectionForeground);
+}
+
+.session-tab-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.session-tab-indicator {
+  position: relative;
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.session-tab-state {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--vscode-descriptionForeground);
+  opacity: 0.45;
+  transition: opacity 0.12s ease;
+}
+
+.session-tab-close {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  opacity: 0;
+  pointer-events: none;
+  color: inherit;
+  font-size: 12px;
+  line-height: 1;
+  transition: opacity 0.12s ease;
+}
+
+.session-tab-close .codicon {
+  font-size: 12px;
+}
+
+.session-tab:hover .session-tab-state {
+  opacity: 0;
+}
+
+.session-tab:hover .session-tab-close {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.session-tab-indicator-start {
+  flex-direction: row;
+}
+
+.session-tab-indicator-end {
+  flex-direction: row;
+}
+
+.session-tab-state.busy {
+  opacity: 1;
+  background: var(--vscode-progressBar-background, var(--vscode-focusBorder));
+  animation: session-tab-pulse 1.2s ease-in-out infinite;
+}
+
+.session-tab-state.connecting {
+  opacity: 1;
+  background: var(--vscode-editorWarning-foreground, #cca700);
+}
+
+@keyframes session-tab-pulse {
+  0%,
+  100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+  50% {
+    transform: scale(0.85);
+    opacity: 0.65;
+  }
+}
+
+.session-tab-tip {
+  position: fixed;
+  z-index: 50;
+  max-width: 280px;
+  padding: 8px 10px;
+  font-size: 11px;
+  line-height: 1.45;
+  pointer-events: none;
+  background: var(--vscode-editorHoverWidget-background, var(--vscode-menu-background));
+  color: var(--vscode-editorHoverWidget-foreground, var(--vscode-menu-foreground));
+  border: 1px solid var(--vscode-editorHoverWidget-border, var(--vscode-menu-border, transparent));
+  border-radius: 4px;
+  box-shadow: 0 2px 8px var(--vscode-widget-shadow, rgba(0, 0, 0, 0.35));
+}
+
+.session-tab-tip-title {
+  font-weight: 600;
+  margin-bottom: 4px;
+  word-break: break-word;
+}
+
+.session-tab-tip dl {
+  margin: 0;
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 2px 8px;
+}
+
+.session-tab-tip dt {
+  margin: 0;
+  color: var(--vscode-descriptionForeground);
+}
+
+.session-tab-tip dd {
+  margin: 0;
+  word-break: break-all;
 }
 
 .hidden {
@@ -142,25 +392,7 @@ button.link-btn:hover {
 
 /* -------------------------------- header -------------------------------- */
 
-header {
-  display: flex;
-  align-items: center;
-  gap: 2px;
-  padding: 4px 8px;
-  border-bottom: 1px solid var(--vscode-chat-requestBorder, var(--vscode-panel-border));
-  position: relative;
-  min-height: 34px;
-}
-
-#title {
-  flex: 1;
-  font-weight: 600;
-  font-size: 12px;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  color: var(--vscode-foreground);
-}
+/* legacy header title removed — session chrome lives in .session-topbar */
 
 .header-actions {
   display: flex;
@@ -214,12 +446,27 @@ header {
 }
 
 .banner {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
   margin: 6px 8px 0;
   padding: 4px 8px;
   border-radius: 4px;
   font-size: 12px;
   background: var(--vscode-inputValidation-errorBackground, transparent);
   border: 1px solid var(--vscode-inputValidation-errorBorder, var(--vscode-chat-requestBorder));
+}
+
+.banner-text {
+  flex: 1;
+  min-width: 0;
+}
+
+.banner-dismiss {
+  flex-shrink: 0;
+  padding: 0 2px;
+  margin-top: -1px;
+  color: var(--vscode-icon-foreground);
 }
 
 .banner.info {
@@ -235,6 +482,14 @@ header {
 
 /* ------------------------------ transcript ------------------------------ */
 
+.transcript-wrap {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
 #transcript {
   flex: 1;
   overflow-y: auto;
@@ -242,6 +497,89 @@ header {
   display: flex;
   flex-direction: column;
   gap: 12px;
+  min-height: 0;
+}
+
+#transcript.transcript-behind-loader {
+  pointer-events: none;
+  user-select: none;
+}
+
+.session-loader {
+  position: absolute;
+  inset: 0;
+  z-index: 6;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  background: color-mix(in srgb, var(--vscode-sideBar-background, var(--vscode-editor-background)) 88%, transparent);
+}
+
+.session-loader-panel {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  width: min(100%, 22rem);
+}
+
+.session-loader-spinner {
+  font-size: 28px;
+  color: var(--vscode-progressBar-background, var(--vscode-focusBorder));
+  animation: spin 1s linear infinite;
+}
+
+.session-loader-text {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--vscode-foreground);
+  text-align: center;
+}
+
+.session-loader-skeleton {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 4px;
+}
+
+.skel-row {
+  height: 10px;
+  border-radius: 4px;
+  background: linear-gradient(
+    90deg,
+    var(--vscode-editorWidget-background, rgba(128, 128, 128, 0.15)) 0%,
+    var(--vscode-toolbar-hoverBackground, rgba(128, 128, 128, 0.28)) 50%,
+    var(--vscode-editorWidget-background, rgba(128, 128, 128, 0.15)) 100%
+  );
+  background-size: 200% 100%;
+  animation: session-skel-shimmer 1.4s ease-in-out infinite;
+}
+
+.skel-user {
+  align-self: flex-end;
+  width: 56%;
+}
+
+.skel-assist {
+  align-self: flex-start;
+  width: 82%;
+}
+
+.skel-short {
+  width: 48%;
+}
+
+@keyframes session-skel-shimmer {
+  0% {
+    background-position: 100% 0;
+  }
+  100% {
+    background-position: -100% 0;
+  }
 }
 
 .item {
@@ -263,6 +601,11 @@ header {
   padding: 6px 10px;
 }
 
+.item-user.item-user-nav-target .bubble {
+  outline: 1px solid var(--vscode-focusBorder);
+  outline-offset: 1px;
+}
+
 .user-text {
   white-space: pre-wrap;
 }
@@ -270,8 +613,12 @@ header {
 .msg-contexts {
   display: flex;
   flex-wrap: wrap;
-  gap: 4px;
-  margin-bottom: 4px;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+
+.msg-contexts .ctx-chip {
+  max-width: 100%;
 }
 
 .chip {
@@ -390,8 +737,6 @@ header {
 }
 
 details.thinking {
-  border-left: 2px solid var(--vscode-chat-requestBorder, var(--vscode-panel-border));
-  padding-left: 8px;
   color: var(--vscode-descriptionForeground);
 }
 
@@ -1088,6 +1433,7 @@ details.tool[open] .tool-chevron::before {
   border-radius: 4px;
   object-fit: cover;
   flex-shrink: 0;
+  cursor: pointer;
 }
 
 .ctx-label {
@@ -1118,6 +1464,39 @@ details.tool[open] .tool-chevron::before {
   opacity: 0.7;
 }
 
+.image-preview {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 32px;
+  background: color-mix(in srgb, var(--vscode-editor-background) 55%, transparent);
+  backdrop-filter: blur(2px);
+}
+
+.image-preview.hidden {
+  display: none;
+}
+
+.image-preview img {
+  max-width: min(96vw, 880px);
+  max-height: min(90vh, 880px);
+  object-fit: contain;
+  border-radius: 8px;
+  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.35);
+}
+
+.image-preview-close {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  padding: 6px;
+  background: var(--vscode-editorWidget-background, rgba(0, 0, 0, 0.4));
+  border-radius: 6px;
+}
+
 .chip-remove:hover {
   opacity: 1;
   background: transparent;
@@ -1129,6 +1508,57 @@ details.tool[open] .tool-chevron::before {
   flex-direction: column;
   gap: 4px;
   position: relative;
+}
+
+.composer-body {
+  display: flex;
+  align-items: stretch;
+  gap: 4px;
+}
+
+.composer-body .composer-input-wrap {
+  flex: 1;
+  min-width: 0;
+}
+
+.composer-user-nav {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 1px;
+  flex-shrink: 0;
+  padding: 0 0 0 2px;
+  border-left: 1px solid var(--vscode-chat-requestBorder, var(--vscode-panel-border));
+}
+
+.composer-user-nav-btn {
+  padding: 2px 4px;
+  line-height: 1;
+}
+
+.composer-nav-stack {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0;
+  line-height: 1;
+}
+
+/* Same 16px chevrons as prev/next; rule stroke matches glyph weight */
+.composer-nav-stack .codicon {
+  font-size: 16px;
+  line-height: 1;
+}
+
+.composer-nav-rule {
+  display: block;
+  width: 12px;
+  height: 0;
+  border-top: 1px solid currentColor;
+}
+
+.composer-user-nav-btn:disabled {
+  opacity: 0.35;
 }
 
 .composer-box {

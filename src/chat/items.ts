@@ -25,11 +25,29 @@ export type ChatItem =
   | NoticeItem
   | PermissionItem;
 
+/** Attachments shown on the user bubble (subset of {@link ContextChip}). */
+export type UserMessageAttachment = Pick<
+  ContextChip,
+  "kind" | "label" | "detail" | "path" | "range" | "mimeType" | "text"
+>;
+
+export function userMessageAttachments(chips: ContextChip[]): UserMessageAttachment[] {
+  return chips.map((chip) => ({
+    kind: chip.kind,
+    label: chip.label,
+    ...(chip.detail ? { detail: chip.detail } : {}),
+    ...(chip.path ? { path: chip.path } : {}),
+    ...(chip.range ? { range: chip.range } : {}),
+    ...(chip.mimeType ? { mimeType: chip.mimeType } : {}),
+    ...(chip.text ? { text: chip.text } : {}),
+  }));
+}
+
 export interface UserItem {
   kind: "user";
   id: string;
   text: string;
-  contexts: { label: string; detail?: string }[];
+  contexts: UserMessageAttachment[];
   at: number;
 }
 

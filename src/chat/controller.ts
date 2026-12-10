@@ -29,10 +29,12 @@ import {
   type ThinkingItem,
   type ToolDiff,
   type UserItem,
+  userMessageAttachments,
 } from "./items.ts";
 import type {
   FileSearchEntry,
   HostMessage,
+  OpenSessionTab,
   SessionEntry,
   SessionSummary,
   SessionUsage,
@@ -74,6 +76,21 @@ import {
 
 type Sink = (message: HostMessage) => void | PromiseLike<boolean>;
 
+/** In-memory transcript + composer host state for fast tab switches without `session/load`. */
+interface SessionSnapshot {
+  items: ChatItem[];
+  contexts: ContextChip[];
+  title: string;
+  mode: string;
+  modes: SessionSummary["modes"];
+  model: string;
+  models: SessionSummary["models"];
+  fast: boolean | undefined;
+  usage: SessionUsage | undefined;
+  configOptions: SessionConfigOption[];
+  availableCommands: { name: string; description: string }[];
+}
+
 const READ_ONLY_KINDS = new Set(["read", "search", "fetch", "think"]);
 
 /** ACP mode does not retry transport errors; the extension retries before surfacing them. */
@@ -109,8 +126,25 @@ export class ChatController implements vscode.Disposable {
   private readonly toolByCallId = new Map<string, string>();
   private contexts: ContextChip[] = [];
   private sessions: SessionEntry[] = [];
+  private readonly openTabIds: string[] = [];
+  private readonly tabMeta = new Map<
+    string,
+    {
+      title: string;
+      openedAt: number;
+      updatedAt?: string;
+      model?: string;
+      mode?: string;
+      usage?: SessionUsage;
+      workspace?: string;
+    }
+  >();
+  private readonly busyBySession = new Map<string, boolean>();
+  private readonly sessionSnapshots = new Map<string, SessionSnapshot>();
+  private sessionsListRefreshTimer: ReturnType<typeof setTimeout> | undefined;
   private busy = false;
   private connecting = false;
+  private sessionLoading: string | undefined;
   private error: string | undefined;
   private activeAssistantId: string | undefined;
   /** Unsanitized stream buffer per transcript item (harness blocks stripped for display). */
@@ -143,6 +177,7 @@ export class ChatController implements vscode.Disposable {
     this.loadPermissionGrants();
     this.log = log;
     this.shellOutputChannel = vscode.window.createOutputChannel("Cursor Agent — Shell");
+    this.loadStoredOpenTabs();
     this.planUsageRefresh = setInterval(() => void this.refreshPlanUsage(), 5 * 60_000);
     void this.refreshPlanUsage();
   }
@@ -185,10 +220,24 @@ export class ChatController implements vscode.Disposable {
       busy: this.busy,
       contexts: this.contexts,
       sessions: this.sessions,
+      openTabs: this.buildOpenTabs(),
       connecting: this.connecting,
       compactChat: getConfig().compactChat,
+      ...(this.sessionLoading ? { sessionLoading: this.sessionLoading } : {}),
       ...(this.error ? { error: this.error } : {}),
     };
+  }
+
+  private setSessionLoading(label: string | undefined): void {
+    if (this.sessionLoading === label) {
+      return;
+    }
+    this.sessionLoading = label;
+    this.post({
+      type: "sessionLoading",
+      active: label !== undefined,
+      ...(label ? { label } : {}),
+    });
   }
 
   pushViewState(): void {
@@ -327,11 +376,16 @@ export class ChatController implements vscode.Disposable {
   }
 
   private setBusy(busy: boolean): void {
+    if (this.sessionId) {
+      this.busyBySession.set(this.sessionId, busy);
+    }
     if (this.busy === busy) {
+      this.postOpenTabs();
       return;
     }
     this.busy = busy;
     this.post({ type: "busy", busy });
+    this.postOpenTabs();
     void vscode.commands.executeCommand("setContext", "cursorAgent.busy", busy);
   }
 
@@ -339,6 +393,203 @@ export class ChatController implements vscode.Disposable {
 
   private get sessionKey(): string {
     return `cursorAgent.lastSession:${workspaceSessionKey()}`;
+  }
+
+  private get openTabsKey(): string {
+    return `cursorAgent.openTabs:${workspaceSessionKey()}`;
+  }
+
+  private loadStoredOpenTabs(): void {
+    const stored = this.context.workspaceState.get<string[]>(this.openTabsKey);
+    if (!stored?.length) {
+      return;
+    }
+    for (const sessionId of stored) {
+      if (typeof sessionId === "string" && sessionId.length > 0 && !this.openTabIds.includes(sessionId)) {
+        this.openTabIds.push(sessionId);
+        if (!this.tabMeta.has(sessionId)) {
+          this.tabMeta.set(sessionId, {
+            title: `Session ${sessionId.slice(0, 8)}`,
+            openedAt: Date.now(),
+            workspace: workspaceCwd(),
+          });
+        }
+      }
+    }
+  }
+
+  private persistOpenTabs(): void {
+    void this.context.workspaceState.update(this.openTabsKey, [...this.openTabIds]);
+  }
+
+  private syncCurrentTabMeta(): void {
+    const sessionId = this.sessionId;
+    if (!sessionId) {
+      return;
+    }
+    const existing = this.tabMeta.get(sessionId);
+    this.tabMeta.set(sessionId, {
+      title: this.title,
+      openedAt: existing?.openedAt ?? Date.now(),
+      ...(existing?.updatedAt ? { updatedAt: existing.updatedAt } : {}),
+      model: this.model,
+      mode: this.mode,
+      ...(this.usage ? { usage: this.usage } : {}),
+      workspace: workspaceCwd(),
+    });
+    this.busyBySession.set(sessionId, this.busy);
+  }
+
+  private ensureOpenTab(sessionId: string, title?: string): void {
+    if (!this.openTabIds.includes(sessionId)) {
+      this.openTabIds.push(sessionId);
+      this.persistOpenTabs();
+    }
+    if (!this.tabMeta.has(sessionId)) {
+      this.tabMeta.set(sessionId, {
+        title: title ?? this.title,
+        openedAt: Date.now(),
+        workspace: workspaceCwd(),
+      });
+    }
+  }
+
+  private buildOpenTabs(): OpenSessionTab[] {
+    const tabs: OpenSessionTab[] = [];
+    for (const sessionId of this.openTabIds) {
+      const meta = this.tabMeta.get(sessionId);
+      const isActive = sessionId === this.sessionId;
+      tabs.push({
+        sessionId,
+        title: isActive ? this.title : (meta?.title ?? `Session ${sessionId.slice(0, 8)}`),
+        ...(meta?.updatedAt ? { updatedAt: meta.updatedAt } : {}),
+        openedAt: meta?.openedAt,
+        busy: this.busyBySession.get(sessionId) ?? false,
+        ...(isActive && this.connecting ? { connecting: true } : {}),
+        ...(isActive ? { model: this.model, mode: this.mode } : meta?.model ? { model: meta.model, mode: meta.mode } : {}),
+        workspace: meta?.workspace ?? workspaceCwd(),
+        ...(isActive && this.usage
+          ? { usage: this.usage }
+          : meta?.usage
+            ? { usage: meta.usage }
+            : {}),
+      });
+    }
+    return tabs;
+  }
+
+  private postOpenTabs(): void {
+    this.post({ type: "openTabs", tabs: this.buildOpenTabs() });
+  }
+
+  private rebuildTranscriptIndexes(): void {
+    this.itemById.clear();
+    this.toolByCallId.clear();
+    for (const item of this.items) {
+      this.itemById.set(item.id, item);
+      if (item.kind === "tool") {
+        this.toolByCallId.set(item.toolCallId, item.id);
+      }
+    }
+  }
+
+  private captureActiveSessionSnapshot(): void {
+    if (!this.sessionId) {
+      return;
+    }
+    this.sessionSnapshots.set(this.sessionId, {
+      items: this.items,
+      contexts: this.contexts.map((chip) => ({ ...chip })),
+      title: this.title,
+      mode: this.mode,
+      modes: this.modes,
+      model: this.model,
+      models: this.models,
+      fast: this.fast,
+      usage: this.usage,
+      configOptions: this.configOptions,
+      availableCommands: this.availableCommands,
+    });
+  }
+
+  private activateCachedSession(sessionId: string, snapshot: SessionSnapshot, options: { warn?: boolean } = {}): void {
+    this.syncCurrentTabMeta();
+    this.sessionId = sessionId;
+    this.items = snapshot.items;
+    this.rebuildTranscriptIndexes();
+    this.contexts = snapshot.contexts.map((chip) => ({ ...chip }));
+    this.title = snapshot.title;
+    this.mode = snapshot.mode;
+    this.modes = snapshot.modes;
+    this.model = snapshot.model;
+    this.models = snapshot.models;
+    this.fast = snapshot.fast;
+    this.usage = snapshot.usage;
+    this.configOptions = snapshot.configOptions;
+    this.availableCommands = snapshot.availableCommands;
+    this.streamRawText.clear();
+    this.clearPendingDeltas();
+    this.activeAssistantId = undefined;
+    this.activeThinkingId = undefined;
+    this.activeUserId = undefined;
+    this.pendingUserRaw = undefined;
+    this.error = undefined;
+    this.ensureOpenTab(sessionId);
+    this.persistSession(sessionId);
+    this.setBusy(this.busyBySession.get(sessionId) ?? false);
+    this.postOpenTabs();
+    this.postState();
+    this.scheduleSessionsListRefresh();
+    if (options.warn) {
+      this.addNotice("warn", "Showing cached messages; the agent could not refresh this session.");
+    }
+  }
+
+  private async switchToSession(
+    sessionId: string,
+    options: { silent?: boolean; forceReload?: boolean } = {},
+  ): Promise<void> {
+    if (sessionId === this.sessionId) {
+      return;
+    }
+    this.captureActiveSessionSnapshot();
+    if (!options.forceReload) {
+      const cached = this.sessionSnapshots.get(sessionId);
+      if (cached) {
+        this.activateCachedSession(sessionId, cached);
+        return;
+      }
+    }
+    await this.loadSessionInternal(sessionId, options);
+  }
+
+  /** Prefer reopening workspace tabs; only `session/new` when none were open. */
+  private async openInitialSession(): Promise<void> {
+    if (this.openTabIds.length === 0) {
+      const last = this.lastSessionId();
+      if (last) {
+        this.ensureOpenTab(last);
+      }
+    }
+    if (this.openTabIds.length > 0) {
+      const last = this.lastSessionId();
+      const target =
+        last && this.openTabIds.includes(last) ? last : this.openTabIds[this.openTabIds.length - 1]!;
+      this.log.info(`reopening workspace tab session ${target}`);
+      try {
+        await this.loadSessionInternal(target, { silent: true });
+      } catch (error) {
+        this.log.warn(`could not open saved tab session ${target}: ${errorMessage(error)}`);
+        const cached = this.sessionSnapshots.get(target);
+        if (cached) {
+          this.activateCachedSession(target, cached, { warn: true });
+          return;
+        }
+        await this.createSession();
+      }
+      return;
+    }
+    await this.createSession();
   }
 
   private lastSessionId(): string | undefined {
@@ -488,19 +739,8 @@ export class ChatController implements vscode.Disposable {
       const init = await client.initialize();
       this.promptImages = Boolean(init.agentCapabilities?.promptCapabilities?.image);
       this.post({ type: "notice", level: "info", text: "Opening a Cursor Agent session…" });
-      const restore = config.restoreLastSession ? this.lastSessionId() : undefined;
-      if (restore) {
-        try {
-          this.log.info(`restoring session ${restore}`);
-          await this.loadSessionInternal(restore, { silent: true });
-          this.log.info(`restored session ${restore}`);
-        } catch (error) {
-          this.log.warn(`could not restore session ${restore}: ${String(error)}`);
-          await this.createSession();
-        }
-      } else {
-        await this.createSession();
-      }
+      await this.openInitialSession();
+      void this.refreshSessions();
       return { ok: true };
     } catch (error) {
       const message = errorMessage(error);
@@ -575,12 +815,11 @@ export class ChatController implements vscode.Disposable {
   /* ------------------------------ sessions ------------------------------ */
 
   async newSession(): Promise<void> {
-    if (this.busy) {
-      this.addNotice("warn", "Stop the current response before starting a new session.");
-      return;
-    }
     if (!(await this.ensureReady())) {
       return;
+    }
+    if (this.sessionId) {
+      this.syncCurrentTabMeta();
     }
     try {
       await this.createSession();
@@ -591,26 +830,34 @@ export class ChatController implements vscode.Disposable {
   }
 
   private async createSession(): Promise<void> {
-    const client = this.client;
-    const cwd = workspaceCwd();
-    if (!client || !cwd) {
-      throw new Error("agent is not connected");
+    this.setSessionLoading("Creating session…");
+    try {
+      const client = this.client;
+      const cwd = workspaceCwd();
+      if (!client || !cwd) {
+        throw new Error("agent is not connected");
+      }
+      this.log.info(`session/new requested (cwd: ${cwd})`);
+      const started = Date.now();
+      const response = await client.newSession(cwd);
+      this.log.info(`session/new answered in ${Date.now() - started}ms`);
+      this.resetTranscript();
+      this.sessionId = response.sessionId;
+      this.title = "New chat";
+      this.usage = undefined;
+      this.configOptions = [];
+      this.applySessionState(response.modes, response.models, response.configOptions);
+      this.ensureOpenTab(this.sessionId, this.title);
+      this.busyBySession.set(this.sessionId, false);
+      this.persistSession(this.sessionId);
+      this.log.info(`session ready: ${this.sessionId} (mode ${this.mode}, ${this.models.length} models)`);
+      this.patchSession();
+      this.postState();
+      this.captureActiveSessionSnapshot();
+      void this.applyConfiguredSessionDefaults();
+    } finally {
+      this.setSessionLoading(undefined);
     }
-    this.log.info(`session/new requested (cwd: ${cwd})`);
-    const started = Date.now();
-    const response = await client.newSession(cwd);
-    this.log.info(`session/new answered in ${Date.now() - started}ms`);
-    this.resetTranscript();
-    this.sessionId = response.sessionId;
-    this.title = "New chat";
-    this.usage = undefined;
-    this.configOptions = [];
-    this.applySessionState(response.modes, response.models, response.configOptions);
-    this.persistSession(this.sessionId);
-    this.log.info(`session ready: ${this.sessionId} (mode ${this.mode}, ${this.models.length} models)`);
-    this.patchSession();
-    this.postState();
-    void this.applyConfiguredSessionDefaults();
   }
 
   /** Mode/model/Fast sync after session/new or load; safe to run in the background. */
@@ -631,11 +878,11 @@ export class ChatController implements vscode.Disposable {
     }
   }
 
-  async loadSession(sessionId: string, options: { silent?: boolean } = {}): Promise<void> {
+  async loadSession(sessionId: string, options: { silent?: boolean; forceReload?: boolean } = {}): Promise<void> {
     if (!(await this.ensureReady())) {
       return;
     }
-    await this.loadSessionInternal(sessionId, options);
+    await this.switchToSession(sessionId, options);
   }
 
   /**
@@ -654,18 +901,71 @@ export class ChatController implements vscode.Disposable {
       }
       return;
     }
-    this.resetTranscript();
-    this.sessionId = sessionId;
-    this.persistSession(sessionId);
-    this.post({ type: "session", session: this.sessionSummary() });
-    const response = await client.loadSession(sessionId, cwd);
-    this.applySessionState(response.modes, response.models, response.configOptions);
-    if (this.title === "New chat") {
-      this.title = `Session ${sessionId.slice(0, 8)}`;
+    const loadingLabel = options.silent ? "Restoring session…" : "Opening session…";
+    this.setSessionLoading(loadingLabel);
+    try {
+      this.syncCurrentTabMeta();
+      this.resetTranscript();
+      this.sessionId = sessionId;
+      this.ensureOpenTab(sessionId);
+      this.persistSession(sessionId);
+      this.post({ type: "session", session: this.sessionSummary() });
+      this.postOpenTabs();
+      let response: Awaited<ReturnType<AcpClient["loadSession"]>>;
+      try {
+        response = await client.loadSession(sessionId, cwd);
+      } catch (error) {
+        const cached = this.sessionSnapshots.get(sessionId);
+        if (cached) {
+          this.log.warn(`session/load failed; using cached transcript: ${errorMessage(error)}`);
+          this.activateCachedSession(sessionId, cached, { warn: true });
+          return;
+        }
+        throw error;
+      }
+      this.applySessionState(response.modes, response.models, response.configOptions);
+      if (this.title === "New chat") {
+        this.title = `Session ${sessionId.slice(0, 8)}`;
+      }
+      this.patchSession();
+      this.setBusy(this.busyBySession.get(sessionId) ?? false);
+      this.postOpenTabs();
+      this.postState();
+      this.captureActiveSessionSnapshot();
+      void this.applyConfiguredSessionDefaults();
+      void this.refreshSessions();
+    } finally {
+      this.setSessionLoading(undefined);
     }
-    this.patchSession();
-    this.postState();
-    void this.applyConfiguredSessionDefaults();
+  }
+
+  async closeSession(sessionId: string): Promise<void> {
+    const index = this.openTabIds.indexOf(sessionId);
+    if (index < 0) {
+      return;
+    }
+    this.openTabIds.splice(index, 1);
+    this.tabMeta.delete(sessionId);
+    this.busyBySession.delete(sessionId);
+    this.sessionSnapshots.delete(sessionId);
+    this.persistOpenTabs();
+    // Update the tab strip immediately; do not wait on session/load RPC.
+    this.postOpenTabs();
+    if (this.sessionId !== sessionId) {
+      return;
+    }
+    const nextId = this.openTabIds[index] ?? this.openTabIds[index - 1];
+    if (nextId) {
+      void this.switchToSession(nextId).catch((error) => {
+        this.fail(`Could not switch session: ${errorMessage(error)}`);
+      });
+      return;
+    }
+    void this.createSession()
+      .then(() => this.postState())
+      .catch((error) => {
+        this.fail(`Could not create a session: ${errorMessage(error)}`);
+      });
   }
 
   async pickSession(): Promise<void> {
@@ -696,6 +996,57 @@ export class ChatController implements vscode.Disposable {
     }
   }
 
+  /** Refresh agent session titles without blocking tab switches (coalesced). */
+  private scheduleSessionsListRefresh(): void {
+    if (this.sessionsListRefreshTimer) {
+      return;
+    }
+    this.sessionsListRefreshTimer = setTimeout(() => {
+      this.sessionsListRefreshTimer = undefined;
+      void this.refreshSessions();
+    }, 600);
+  }
+
+  /** Keep tab labels in sync with agent `session/list` titles (history menu source of truth). */
+  private mergeTitlesFromSessionList(entries: SessionEntry[]): void {
+    let changed = false;
+    for (const entry of entries) {
+      const title = entry.title.trim();
+      if (!title) {
+        continue;
+      }
+      if (entry.sessionId === this.sessionId && this.title !== title) {
+        this.title = title;
+        changed = true;
+      }
+      if (!this.openTabIds.includes(entry.sessionId) && !this.tabMeta.has(entry.sessionId)) {
+        continue;
+      }
+      const meta = this.tabMeta.get(entry.sessionId);
+      if (meta?.title === title) {
+        continue;
+      }
+      this.tabMeta.set(entry.sessionId, {
+        title,
+        openedAt: meta?.openedAt ?? Date.now(),
+        ...(meta?.updatedAt ? { updatedAt: meta.updatedAt } : {}),
+        ...(meta?.model ? { model: meta.model, mode: meta.mode } : {}),
+        ...(meta?.usage ? { usage: meta.usage } : {}),
+        workspace: meta?.workspace ?? workspaceCwd(),
+      });
+      changed = true;
+    }
+    if (!changed) {
+      return;
+    }
+    this.syncCurrentTabMeta();
+    this.postOpenTabs();
+    if (this.sessionId) {
+      this.patchSession();
+    }
+    this.captureActiveSessionSnapshot();
+  }
+
   async refreshSessions(): Promise<SessionEntry[]> {
     const client = this.client;
     const cwd = workspaceCwd();
@@ -711,6 +1062,7 @@ export class ChatController implements vscode.Disposable {
           title: info.title || `Session ${info.sessionId.slice(0, 8)}`,
           ...(info.updatedAt ? { updatedAt: info.updatedAt } : {}),
         }));
+      this.mergeTitlesFromSessionList(this.sessions);
       this.post({ type: "sessions", sessions: this.sessions });
     } catch (error) {
       this.log.warn(`session/list failed: ${errorMessage(error)}`);
@@ -777,6 +1129,7 @@ export class ChatController implements vscode.Disposable {
   }
 
   private patchSession(): void {
+    this.syncCurrentTabMeta();
     this.post({ type: "session", session: this.sessionSummary() });
   }
 
@@ -989,17 +1342,19 @@ export class ChatController implements vscode.Disposable {
     if (!client || !sessionId) {
       return;
     }
+    this.ensureOpenTab(sessionId, this.title);
 
     const attachmentChips = this.contexts;
     this.contexts = [];
     this.post({ type: "contexts", contexts: this.contexts });
+    this.captureActiveSessionSnapshot();
     const chips = [...attachmentChips, ...inlineMentions];
 
     const userItem: UserItem = {
       kind: "user",
       id: nextItemId("user"),
       text: prompt,
-      contexts: chips.map((chip) => ({ label: chip.label, ...(chip.detail ? { detail: chip.detail } : {}) })),
+      contexts: userMessageAttachments(chips),
       at: Date.now(),
     };
     this.appendItem(userItem);
@@ -1029,7 +1384,12 @@ export class ChatController implements vscode.Disposable {
       }
       cancellation.dispose();
       if (this.sendGeneration === generation) {
-        this.setBusy(false);
+        this.busyBySession.set(sessionId, false);
+        this.syncCurrentTabMeta();
+        this.postOpenTabs();
+        if (this.sessionId === sessionId) {
+          this.setBusy(false);
+        }
         this.persistSession(this.sessionId);
         this.postState();
       }
@@ -1270,8 +1630,67 @@ export class ChatController implements vscode.Disposable {
     }
   }
 
+  private handleBackgroundSessionUpdate(envelope: SessionUpdateEnvelope): void {
+    const sessionId = envelope.sessionId;
+    if (!sessionId) {
+      return;
+    }
+    this.ensureOpenTab(sessionId);
+    const update = envelope.update as Record<string, unknown>;
+    const kind = String(update.sessionUpdate ?? "");
+    if (
+      kind === "agent_message_chunk" ||
+      kind === "agent_thought_chunk" ||
+      kind === "tool_call" ||
+      kind === "user_message_chunk"
+    ) {
+      this.busyBySession.set(sessionId, true);
+      this.postOpenTabs();
+    }
+    if (kind === "session_info_update") {
+      const title = update.title;
+      if (typeof title === "string" && title.trim().length > 0) {
+        const meta = this.tabMeta.get(sessionId);
+        this.tabMeta.set(sessionId, {
+          title,
+          openedAt: meta?.openedAt ?? Date.now(),
+          ...(meta?.updatedAt ? { updatedAt: meta.updatedAt } : {}),
+          ...(meta?.model ? { model: meta.model, mode: meta.mode } : {}),
+          ...(meta?.usage ? { usage: meta.usage } : {}),
+          workspace: meta?.workspace ?? workspaceCwd(),
+        });
+        this.postOpenTabs();
+      }
+    }
+    if (kind === "usage_update") {
+      const nested = (update.usage ?? update.context ?? update.tokenUsage) as Record<string, unknown> | undefined;
+      const usedRaw =
+        update.used ??
+        update.contextUsed ??
+        nested?.used ??
+        nested?.contextUsed;
+      const sizeRaw = update.size ?? update.contextSize ?? nested?.size ?? nested?.contextSize;
+      const used = typeof usedRaw === "number" ? usedRaw : Number(usedRaw);
+      const size = typeof sizeRaw === "number" ? sizeRaw : Number(sizeRaw);
+      if (Number.isFinite(used) && Number.isFinite(size) && size > 0) {
+        const meta = this.tabMeta.get(sessionId);
+        const usage: SessionUsage = { used: Math.max(0, used), size: Math.max(1, size), kind: "context" };
+        this.tabMeta.set(sessionId, {
+          title: meta?.title ?? `Session ${sessionId.slice(0, 8)}`,
+          openedAt: meta?.openedAt ?? Date.now(),
+          ...(meta?.updatedAt ? { updatedAt: meta.updatedAt } : {}),
+          ...(meta?.model ? { model: meta.model, mode: meta.mode } : {}),
+          usage,
+          workspace: meta?.workspace ?? workspaceCwd(),
+        });
+        this.postOpenTabs();
+      }
+    }
+  }
+
   private handleUpdate(envelope: SessionUpdateEnvelope): void {
     if (this.sessionId && envelope.sessionId !== this.sessionId) {
+      this.handleBackgroundSessionUpdate(envelope);
       return;
     }
     const update = envelope.update as Record<string, unknown>;
@@ -1375,7 +1794,10 @@ export class ChatController implements vscode.Disposable {
         const title = update.title;
         if (typeof title === "string" && title.trim().length > 0) {
           this.title = title;
+          this.syncCurrentTabMeta();
+          this.postOpenTabs();
           this.patchSession();
+          this.captureActiveSessionSnapshot();
         }
         break;
       }
@@ -2030,6 +2452,9 @@ export class ChatController implements vscode.Disposable {
       case "loadSession":
         void this.loadSession(message.sessionId).catch((error) => this.fail(errorMessage(error)));
         break;
+      case "closeSession":
+        void this.closeSession(message.sessionId);
+        break;
       case "listSessions":
         void this.refreshSessions();
         break;
@@ -2251,6 +2676,10 @@ export class ChatController implements vscode.Disposable {
   }
 
   dispose(): void {
+    if (this.sessionsListRefreshTimer) {
+      clearTimeout(this.sessionsListRefreshTimer);
+      this.sessionsListRefreshTimer = undefined;
+    }
     this.disposed = true;
     this.clearPendingDeltas();
     if (this.planUsageRefresh) {
