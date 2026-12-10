@@ -117,7 +117,7 @@ export type WebviewMessage =
   | { type: "send"; text: string; mentions?: ContextChip[] }
   | { type: "cancel" }
   | { type: "newSession" }
-  | { type: "loadSession"; sessionId: string }
+  | { type: "loadSession"; sessionId: string; forceReload?: boolean }
   | { type: "closeSession"; sessionId: string }
   | { type: "listSessions" }
   | { type: "setMode"; modeId: string }

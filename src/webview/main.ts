@@ -868,6 +868,9 @@ function transcriptMatchesSession(): boolean {
   return sid === transcriptSessionId;
 }
 
+const TRANSCRIPT_SEGMENT_SIZE = 25;
+const TRANSCRIPT_SEGMENT_THRESHOLD = 40;
+
 function applyTranscript(items: ChatItem[]): void {
   pendingDeltaIds.clear();
   itemElements.clear();
@@ -885,18 +888,60 @@ function applyTranscript(items: ChatItem[]): void {
   scrollToBottom();
 }
 
+function prependTranscriptItems(items: ChatItem[]): void {
+  if (items.length === 0) {
+    return;
+  }
+  const prevScrollHeight = transcript.scrollHeight;
+  const prevScrollTop = transcript.scrollTop;
+  const fragment = document.createDocumentFragment();
+  for (const item of items) {
+    itemData.set(item.id, item);
+    const element = renderItem(item);
+    itemElements.set(item.id, element);
+    fragment.appendChild(element);
+  }
+  transcript.insertBefore(fragment, transcript.firstChild);
+  transcript.scrollTop = prevScrollTop + (transcript.scrollHeight - prevScrollHeight);
+}
+
+/** Long histories: render the latest segment first, then prepend older chunks (bottom-up). */
 function setTranscript(items: ChatItem[]): void {
   const generation = ++transcriptRenderGeneration;
   const run = (): void => {
     if (generation !== transcriptRenderGeneration) {
       return;
     }
-    applyTranscript(items);
+    if (items.length <= TRANSCRIPT_SEGMENT_THRESHOLD) {
+      applyTranscript(items);
+      return;
+    }
+    const tail = items.slice(-TRANSCRIPT_SEGMENT_SIZE);
+    applyTranscript(tail);
+    let end = items.length - TRANSCRIPT_SEGMENT_SIZE;
+    const loadOlder = (): void => {
+      if (generation !== transcriptRenderGeneration) {
+        return;
+      }
+      if (end <= 0) {
+        resetUserMessageNav();
+        return;
+      }
+      const start = Math.max(0, end - TRANSCRIPT_SEGMENT_SIZE);
+      prependTranscriptItems(items.slice(start, end));
+      end = start;
+      if (end > 0) {
+        requestAnimationFrame(loadOlder);
+      } else {
+        resetUserMessageNav();
+      }
+    };
+    requestAnimationFrame(loadOlder);
   };
-  if (items.length > 40) {
-    requestAnimationFrame(run);
-  } else {
+  if (items.length <= TRANSCRIPT_SEGMENT_THRESHOLD) {
     run();
+  } else {
+    requestAnimationFrame(run);
   }
 }
 
@@ -1590,7 +1635,7 @@ function renderSessions(sessions: { sessionId: string; title: string; updatedAt?
     row.textContent = entry.title;
     row.title = entry.sessionId;
     row.addEventListener("click", () => {
-      post({ type: "loadSession", sessionId: entry.sessionId });
+      post({ type: "loadSession", sessionId: entry.sessionId, forceReload: true });
       sessionMenu.classList.add("hidden");
     });
     sessionMenu.appendChild(row);

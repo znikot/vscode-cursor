@@ -21,6 +21,7 @@ import {
 import { PERMISSION_GRANT_ALLOW_ID } from "../src/permissionGrants.ts";
 
 const workspaceDir = mkdtempSync(path.join(tmpdir(), "cursor-agent-acp-"));
+const globalStorageDir = mkdtempSync(path.join(tmpdir(), "cursor-agent-global-"));
 const promptLog = path.join(mkdtempSync(path.join(tmpdir(), "cursor-agent-log-")), "prompts.ndjson");
 process.env.FAKE_ACP_LOG = promptLog;
 
@@ -52,6 +53,7 @@ const context = {
   subscriptions: [] as { dispose(): void }[],
   extension: { packageJSON: { version: "0.2.0" } },
   extensionUri: vscodeStub.Uri.file(process.cwd()),
+  globalStorageUri: vscodeStub.Uri.file(globalStorageDir),
   workspaceState: vscodeStub.workspace.workspaceState,
   globalState: vscodeStub.workspace.workspaceState,
 };
@@ -138,10 +140,12 @@ test("restoring the last session does not deadlock startup", async (t) => {
   settings.restoreLastSession = true;
   state.workspaceState.set(`cursorAgent.lastSession:file://${workspaceDir}`, "session-1");
 
+  const restoreGlobalStorage = mkdtempSync(path.join(tmpdir(), "cursor-agent-global-restore-"));
   const restoreContext = {
     subscriptions: [] as { dispose(): void }[],
     extension: { packageJSON: { version: "0.1.0" } },
     extensionUri: vscodeStub.Uri.file(process.cwd()),
+    globalStorageUri: vscodeStub.Uri.file(restoreGlobalStorage),
     workspaceState: vscodeStub.workspace.workspaceState,
     globalState: vscodeStub.workspace.workspaceState,
   };
@@ -161,6 +165,9 @@ test("restoring the last session does not deadlock startup", async (t) => {
     disposable.dispose();
   }
   settings.restoreLastSession = false;
+  const workspaceKey = `file://${workspaceDir}`;
+  void vscodeStub.workspace.workspaceState.update(`cursorAgent.lastSession:${workspaceKey}`, undefined);
+  void vscodeStub.workspace.workspaceState.update(`cursorAgent.openTabs:${workspaceKey}`, undefined);
 });
 
 test("Cursor Agent chat end-to-end over ACP", async (t) => {
@@ -280,7 +287,7 @@ test("Cursor Agent chat end-to-end over ACP", async (t) => {
     const sessions = lastMessageOfType(webview, "sessions").sessions;
     assert.equal(sessions[0].title, "File And Shell");
 
-    webview.send({ type: "loadSession", sessionId: sessions[0].sessionId });
+    webview.send({ type: "loadSession", sessionId: sessions[0].sessionId, forceReload: true });
     await waitFor(
       () => allItems(webview).some((item) => item.kind === "assistant" && item.text === "previous answer"),
       "replayed session history",

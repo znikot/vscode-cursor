@@ -73,23 +73,16 @@ import {
   type PermissionGrantDecision,
   type PermissionGrantsStore,
 } from "../permissionGrants.ts";
+import {
+  deletePersistedSessionSnapshot,
+  readPersistedSessionSnapshot,
+  writePersistedSessionSnapshot,
+  type SessionSnapshot,
+} from "./sessionHistoryStore.ts";
 
 type Sink = (message: HostMessage) => void | PromiseLike<boolean>;
 
-/** In-memory transcript + composer host state for fast tab switches without `session/load`. */
-interface SessionSnapshot {
-  items: ChatItem[];
-  contexts: ContextChip[];
-  title: string;
-  mode: string;
-  modes: SessionSummary["modes"];
-  model: string;
-  models: SessionSummary["models"];
-  fast: boolean | undefined;
-  usage: SessionUsage | undefined;
-  configOptions: SessionConfigOption[];
-  availableCommands: { name: string; description: string }[];
-}
+const PERSIST_SNAPSHOT_DEBOUNCE_MS = 800;
 
 const READ_ONLY_KINDS = new Set(["read", "search", "fetch", "think"]);
 
@@ -171,6 +164,9 @@ export class ChatController implements vscode.Disposable {
   private readonly shellOutputChannel: vscode.OutputChannel;
   private compactionSummaryPending = false;
   private readonly permissionGrants = new Map<string, PermissionGrantDecision>();
+  private readonly persistSnapshotTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  /** While `session/load` replays into memory, skip per-item webview posts (one `state` at end). */
+  private transcriptReplayMuted = false;
 
   constructor(context: vscode.ExtensionContext, log: vscode.LogOutputChannel) {
     this.context = context;
@@ -317,7 +313,20 @@ export class ChatController implements vscode.Disposable {
     if (message.type !== "item.delta" && this.pendingDeltas.size > 0) {
       this.flushPendingDeltas();
     }
+    if (this.transcriptReplayMuted && this.isTranscriptPost(message)) {
+      return;
+    }
     this.postImmediate(message);
+  }
+
+  private isTranscriptPost(message: HostMessage): boolean {
+    return (
+      message.type === "item.add" ||
+      message.type === "item.patch" ||
+      message.type === "item.remove" ||
+      message.type === "item.delta" ||
+      message.type === "cleared"
+    );
   }
 
   private postImmediate(message: HostMessage): void {
@@ -510,6 +519,44 @@ export class ChatController implements vscode.Disposable {
       configOptions: this.configOptions,
       availableCommands: this.availableCommands,
     });
+    this.schedulePersistToDisk(this.sessionId);
+  }
+
+  private schedulePersistToDisk(sessionId: string): void {
+    const prior = this.persistSnapshotTimers.get(sessionId);
+    if (prior) {
+      clearTimeout(prior);
+    }
+    const timer = setTimeout(() => {
+      this.persistSnapshotTimers.delete(sessionId);
+      void this.flushPersistSnapshot(sessionId);
+    }, PERSIST_SNAPSHOT_DEBOUNCE_MS);
+    this.persistSnapshotTimers.set(sessionId, timer);
+  }
+
+  private async flushPersistSnapshot(sessionId: string): Promise<void> {
+    const snapshot = this.sessionSnapshots.get(sessionId);
+    if (!snapshot) {
+      return;
+    }
+    try {
+      await writePersistedSessionSnapshot(this.context, workspaceSessionKey(), sessionId, snapshot);
+    } catch (error) {
+      this.log.warn(`could not persist session UI history: ${errorMessage(error)}`);
+    }
+  }
+
+  private async cachedSnapshotFor(sessionId: string): Promise<SessionSnapshot | undefined> {
+    const inMemory = this.sessionSnapshots.get(sessionId);
+    if (inMemory) {
+      return inMemory;
+    }
+    const fromDisk = await readPersistedSessionSnapshot(this.context, workspaceSessionKey(), sessionId);
+    if (fromDisk) {
+      this.sessionSnapshots.set(sessionId, fromDisk);
+      return fromDisk;
+    }
+    return undefined;
   }
 
   private activateCachedSession(sessionId: string, snapshot: SessionSnapshot, options: { warn?: boolean } = {}): void {
@@ -549,12 +596,12 @@ export class ChatController implements vscode.Disposable {
     sessionId: string,
     options: { silent?: boolean; forceReload?: boolean } = {},
   ): Promise<void> {
-    if (sessionId === this.sessionId) {
+    if (sessionId === this.sessionId && !options.forceReload) {
       return;
     }
     this.captureActiveSessionSnapshot();
     if (!options.forceReload) {
-      const cached = this.sessionSnapshots.get(sessionId);
+      const cached = await this.cachedSnapshotFor(sessionId);
       if (cached) {
         this.activateCachedSession(sessionId, cached);
         return;
@@ -576,11 +623,19 @@ export class ChatController implements vscode.Disposable {
       const target =
         last && this.openTabIds.includes(last) ? last : this.openTabIds[this.openTabIds.length - 1]!;
       this.log.info(`reopening workspace tab session ${target}`);
+      const localHistory = await this.cachedSnapshotFor(target);
+      if (localHistory) {
+        this.log.info(
+          `restored session ${target} from extension UI history (${localHistory.items.length} messages)`,
+        );
+        this.activateCachedSession(target, localHistory);
+        return;
+      }
       try {
         await this.loadSessionInternal(target, { silent: true });
       } catch (error) {
         this.log.warn(`could not open saved tab session ${target}: ${errorMessage(error)}`);
-        const cached = this.sessionSnapshots.get(target);
+        const cached = await this.cachedSnapshotFor(target);
         if (cached) {
           this.activateCachedSession(target, cached, { warn: true });
           return;
@@ -905,24 +960,29 @@ export class ChatController implements vscode.Disposable {
     this.setSessionLoading(loadingLabel);
     try {
       this.syncCurrentTabMeta();
-      this.resetTranscript();
+      this.resetTranscript({ notifyWebview: false });
       this.sessionId = sessionId;
       this.ensureOpenTab(sessionId);
       this.persistSession(sessionId);
       this.post({ type: "session", session: this.sessionSummary() });
       this.postOpenTabs();
       let response: Awaited<ReturnType<AcpClient["loadSession"]>>;
+      this.transcriptReplayMuted = true;
       try {
         response = await client.loadSession(sessionId, cwd);
       } catch (error) {
-        const cached = this.sessionSnapshots.get(sessionId);
+        this.transcriptReplayMuted = false;
+        const cached = await this.cachedSnapshotFor(sessionId);
         if (cached) {
           this.log.warn(`session/load failed; using cached transcript: ${errorMessage(error)}`);
           this.activateCachedSession(sessionId, cached, { warn: true });
           return;
         }
         throw error;
+      } finally {
+        this.transcriptReplayMuted = false;
       }
+      this.closeStreams();
       this.applySessionState(response.modes, response.models, response.configOptions);
       if (this.title === "New chat") {
         this.title = `Session ${sessionId.slice(0, 8)}`;
@@ -948,6 +1008,12 @@ export class ChatController implements vscode.Disposable {
     this.tabMeta.delete(sessionId);
     this.busyBySession.delete(sessionId);
     this.sessionSnapshots.delete(sessionId);
+    const persistTimer = this.persistSnapshotTimers.get(sessionId);
+    if (persistTimer) {
+      clearTimeout(persistTimer);
+      this.persistSnapshotTimers.delete(sessionId);
+    }
+    void deletePersistedSessionSnapshot(this.context, workspaceSessionKey(), sessionId);
     this.persistOpenTabs();
     // Update the tab strip immediately; do not wait on session/load RPC.
     this.postOpenTabs();
@@ -1551,7 +1617,7 @@ export class ChatController implements vscode.Disposable {
 
   /* ---------------------------- transcript ------------------------------ */
 
-  private resetTranscript(): void {
+  private resetTranscript(options?: { notifyWebview?: boolean }): void {
     this.clearPendingDeltas();
     this.items = [];
     this.itemById.clear();
@@ -1561,7 +1627,9 @@ export class ChatController implements vscode.Disposable {
     this.activeThinkingId = undefined;
     this.activeUserId = undefined;
     this.pendingUserRaw = undefined;
-    this.post({ type: "cleared" });
+    if (options?.notifyWebview !== false) {
+      this.post({ type: "cleared" });
+    }
   }
 
   private appendItem(item: ChatItem): void {
@@ -2450,7 +2518,9 @@ export class ChatController implements vscode.Disposable {
         void this.newSession();
         break;
       case "loadSession":
-        void this.loadSession(message.sessionId).catch((error) => this.fail(errorMessage(error)));
+        void this.loadSession(message.sessionId, { forceReload: message.forceReload }).catch((error) =>
+          this.fail(errorMessage(error)),
+        );
         break;
       case "closeSession":
         void this.closeSession(message.sessionId);
@@ -2680,6 +2750,11 @@ export class ChatController implements vscode.Disposable {
       clearTimeout(this.sessionsListRefreshTimer);
       this.sessionsListRefreshTimer = undefined;
     }
+    for (const [sessionId, timer] of this.persistSnapshotTimers) {
+      clearTimeout(timer);
+      void this.flushPersistSnapshot(sessionId);
+    }
+    this.persistSnapshotTimers.clear();
     this.disposed = true;
     this.clearPendingDeltas();
     if (this.planUsageRefresh) {
