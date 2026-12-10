@@ -62,7 +62,17 @@ export function renderChatHtml(webview: vscode.Webview, extensionUri: vscode.Uri
         <div class="composer-input-wrap">
           <div id="commandMenu" class="mention-menu command-menu hidden" role="listbox" aria-label="Slash commands"></div>
           <div id="mentionMenu" class="mention-menu hidden" role="listbox" aria-label="File mentions"></div>
-          <textarea id="input" rows="1" placeholder="Ask Cursor… (/commands, @files — Enter to send, Shift+Enter for a new line)" aria-label="Message"></textarea>
+          <div id="composerField" class="composer-field">
+            <div
+              id="input"
+              class="composer-editable is-empty"
+              contenteditable="true"
+              role="textbox"
+              aria-multiline="true"
+              data-placeholder="Ask Cursor… (/commands, @files — Enter to send, Shift+Enter for a new line)"
+              aria-label="Message"
+            ></div>
+          </div>
         </div>
         <div class="composer-row">
           <div class="composer-picker">

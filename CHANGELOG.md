@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.1
+
+- **`@` file mentions**: chosen files become inline chips mixed with your message in a contenteditable composer (not the attach bar); one remove control; prompts no longer duplicate `@path` text for the same file.
+- **`@` file picker**: flat workspace search (recursive index, common excludes, cached up to 20k files) instead of
+  folder-by-folder browse; folders listed after files; each row shows basename plus a scrollable path.
+- **Open tabs**: bare `@` lists open editor files only (active tab first); with no open files, falls back to the
+  workspace index; when filtering, matching open tabs rank ahead of other hits.
+
 ## 0.1.0
 
 Cursor's agent inside VS Code as an **Agent Client Protocol (ACP)** client — the same integration model Zed
@@ -24,7 +32,7 @@ uses for Cursor — instead of a CLI embedded in a terminal.
   chat could sit on "Starting cursor-agent…" forever. Restore now runs on the live connection, falls back to a
   new session, and is off by default.
 - **Fast toggle** for models that expose Cursor's `fast` parameter, carried across model switches.
-- **`@` file picker** in the composer: attaches the chosen workspace file and inserts its mention.
+- **`@` file picker** in the composer: attaches the chosen workspace file as an inline chip.
 - Secondary Side Bar tab is titled **Cursor**.
 - Changing `executable`/`acpArgs`/`env`/`trustWorkspace` now actually restarts the agent process.
 - Startup reliability: step progress in the banner, `session/new` timing and CLI banners in the log, a

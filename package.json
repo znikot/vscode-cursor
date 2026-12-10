@@ -2,7 +2,7 @@
   "name": "cursor-agent",
   "displayName": "Cursor Agent",
   "description": "Cursor's coding agent inside VS Code: a native side-panel chat powered by the official cursor-agent CLI over the Agent Client Protocol (ACP).",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "publisher": "znikot",
   "license": "MIT",
   "repository": {

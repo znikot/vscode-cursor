@@ -26,6 +26,21 @@ import {
   toolSummaryHint,
 } from "./toolPresentation";
 import { thinkToolSummaryLabel, thinkingSummaryLabel, thoughtBlockOpen } from "./thinkingPresentation";
+import {
+  applyMentionQueryText,
+  clearComposer,
+  commandQueryAtCaret,
+  COMPOSER_TOKEN_CLASS,
+  insertLineBreak,
+  insertMentionToken,
+  insertPlainText,
+  mentionQueryAtCaret as composerMentionQuery,
+  placeCaretAfter,
+  replaceTextRange,
+  resizeComposer,
+  serializeComposer,
+  syncComposerEmptyState,
+} from "./composerEditor";
 
 type VscodeApi = { postMessage(message: unknown): void; getState(): unknown; setState(state: unknown): void };
 declare function acquireVsCodeApi(): VscodeApi;
@@ -44,7 +59,7 @@ const $ = <T extends HTMLElement>(selector: string): T => {
 };
 
 const transcript = $("#transcript");
-const input = $<HTMLTextAreaElement>("#input");
+const input = $<HTMLDivElement>("#input");
 const sendButton = $<HTMLButtonElement>("#send");
 const stopButton = $<HTMLButtonElement>("#stop");
 const attachButton = $<HTMLButtonElement>("#attach");
@@ -70,20 +85,14 @@ const itemElements = new Map<string, HTMLElement>();
 const itemData = new Map<string, ChatItem>();
 let session: SessionSummary | undefined;
 let contexts: ContextChip[] = [];
-/** Caret position of the `@` that opened the file picker. */
-let mentionStart: number | undefined;
-let mentionEnd = 0;
+/** DOM range of the active `@query`, set when the file picker opens. */
+let pendingMentionRange: Range | undefined;
 let mentionRequestId = 0;
 let mentionResults: FileSearchEntry[] = [];
 let mentionActiveIndex = 0;
 let mentionSearchTimer: ReturnType<typeof setTimeout> | undefined;
-let mentionBrowseDir = "";
-let mentionBrowseParent: string | null = null;
-let mentionBrowsing = false;
 let slashCommands: SlashCommand[] = [];
-let commandStart: number | undefined;
 let compactChat = false;
-let commandEnd = 0;
 let commandResults: SlashCommand[] = [];
 let commandActiveIndex = 0;
 
@@ -951,6 +960,77 @@ function renderComposerPicker(
   });
 }
 
+function createCtxChipElement(chip: ContextChip, onRemove: () => void): HTMLElement {
+  const element = document.createElement("span");
+  element.className = `chip ctx-chip kind-${chip.kind}`;
+  element.title = chip.detail ?? chip.label;
+  const thumb =
+    chip.kind === "image" && chip.text && chip.mimeType
+      ? `<img class="ctx-thumb" src="data:${chip.mimeType};base64,${chip.text}" alt="" />`
+      : "";
+  let body = "";
+  if (chip.kind === "image") {
+    body = chip.detail ? `<span class="ctx-meta">${escapeHtml(chip.detail)}</span>` : "";
+  } else {
+    const chipIcon = chip.kind === "file" ? "file" : chip.kind === "diagnostics" ? "warning" : "edit";
+    const line = chip.detail ?? chip.label;
+    body = `${icon(chipIcon)}<span class="ctx-label">${escapeHtml(line)}</span>`;
+  }
+  element.innerHTML = `${thumb}${body}<button class="chip-remove" aria-label="Remove">${icon("close")}</button>`;
+  element.querySelector(".ctx-label")?.addEventListener("click", () => {
+    if (!chip.path) {
+      return;
+    }
+    post({
+      type: "openFile",
+      path: chip.path,
+      ...(chip.range ? { line: chip.range.start, endLine: chip.range.end } : {}),
+    });
+  });
+  const removeButton = element.querySelector<HTMLButtonElement>(".chip-remove");
+  removeButton?.addEventListener("mousedown", (event) => {
+    event.preventDefault();
+  });
+  removeButton?.addEventListener("click", (event) => {
+    event.stopPropagation();
+    onRemove();
+  });
+  return element;
+}
+
+function stampComposerTokenDataset(element: HTMLElement, chip: ContextChip): void {
+  element.dataset.mentionId = chip.id;
+  element.dataset.kind = chip.kind;
+  element.dataset.label = chip.label;
+  if (chip.detail) {
+    element.dataset.detail = chip.detail;
+  }
+  if (chip.path) {
+    element.dataset.path = chip.path;
+  }
+  if (chip.range) {
+    element.dataset.rangeStart = String(chip.range.start);
+    element.dataset.rangeEnd = String(chip.range.end);
+  }
+}
+
+function createComposerMentionToken(chip: ContextChip): HTMLElement {
+  const element = createCtxChipElement(chip, () => {
+    element.remove();
+    composerChanged();
+  });
+  element.classList.add(COMPOSER_TOKEN_CLASS);
+  element.contentEditable = "false";
+  stampComposerTokenDataset(element, chip);
+  return element;
+}
+
+function composerChanged(): void {
+  syncComposerEmptyState(input);
+  resizeComposer(input);
+  scheduleComposerMenus();
+}
+
 function renderContexts(next: ContextChip[]): void {
   contexts = next;
   contextsElement.textContent = "";
@@ -960,40 +1040,13 @@ function renderContexts(next: ContextChip[]): void {
   }
   contextsElement.classList.remove("hidden");
   for (const chip of next) {
-    const element = document.createElement("span");
-    element.className = `chip ctx-chip kind-${chip.kind}`;
-    element.title = chip.detail ?? chip.label;
-    const thumb =
-      chip.kind === "image" && chip.text && chip.mimeType
-        ? `<img class="ctx-thumb" src="data:${chip.mimeType};base64,${chip.text}" alt="" />`
-        : "";
-    let body = "";
-    if (chip.kind === "image") {
-      body = chip.detail ? `<span class="ctx-meta">${escapeHtml(chip.detail)}</span>` : "";
-    } else {
-      const chipIcon =
-        chip.kind === "file" ? "file" : chip.kind === "diagnostics" ? "warning" : "edit";
-      const line = chip.detail ?? chip.label;
-      body = `${icon(chipIcon)}<span class="ctx-label">${escapeHtml(line)}</span>`;
-    }
-    element.innerHTML = `${thumb}${body}<button class="chip-remove" aria-label="Remove">${icon("close")}</button>`;
-    element.querySelector(".ctx-label")?.addEventListener("click", () => {
-      if (!chip.path) {
-        return;
-      }
-      post({
-        type: "openFile",
-        path: chip.path,
-        ...(chip.range ? { line: chip.range.start, endLine: chip.range.end } : {}),
-      });
-    });
-    element.querySelector(".chip-remove")?.addEventListener("click", (event) => {
-      event.stopPropagation();
-      post({ type: "removeContext", id: chip.id });
-      contexts = contexts.filter((entry) => entry.id !== chip.id);
-      renderContexts(contexts);
-    });
-    contextsElement.appendChild(element);
+    contextsElement.appendChild(
+      createCtxChipElement(chip, () => {
+        post({ type: "removeContext", id: chip.id });
+        contexts = contexts.filter((entry) => entry.id !== chip.id);
+        renderContexts(contexts);
+      }),
+    );
   }
 }
 
@@ -1079,53 +1132,34 @@ function renderSessions(sessions: { sessionId: string; title: string; updatedAt?
 /* -------------------------------- events --------------------------------- */
 
 sendButton.addEventListener("click", () => {
-  const text = input.value;
-  if (text.trim().length === 0) {
+  const { text, mentions } = serializeComposer(input);
+  if (text.length === 0 && mentions.length === 0) {
     return;
   }
-  post({ type: "send", text });
-  input.value = "";
-  resizeInput();
+  post({ type: "send", text, ...(mentions.length > 0 ? { mentions } : {}) });
+  clearComposer(input);
+  resizeComposer(input);
 });
 
 stopButton.addEventListener("click", () => post({ type: "cancel" }));
 
 function hideMentionMenu(): void {
   mentionMenu.classList.add("hidden");
-  mentionStart = undefined;
   mentionResults = [];
   mentionActiveIndex = 0;
-  mentionBrowseDir = "";
-  mentionBrowseParent = null;
-  mentionBrowsing = false;
 }
 
 function hideCommandMenu(): void {
   commandMenu.classList.add("hidden");
-  commandStart = undefined;
   commandResults = [];
   commandActiveIndex = 0;
 }
 
-function commandQueryAtCaret(): { start: number; end: number; query: string } | undefined {
-  const caret = input.selectionStart ?? input.value.length;
-  const before = input.value.slice(0, caret);
-  const match = /(^|\n)\/([a-zA-Z0-9_-]*)$/.exec(before);
-  if (!match) {
-    return undefined;
-  }
-  const query = match[2] ?? "";
-  const start = caret - query.length - 1;
-  return { start, end: caret, query };
-}
-
 function scheduleComposerMenus(): void {
-  const command = commandQueryAtCaret();
+  const command = commandQueryAtCaret(input);
   if (command) {
     hideMentionMenu();
     hideAttachMenu();
-    commandStart = command.start;
-    commandEnd = command.end;
     const needle = command.query.toLowerCase();
     commandResults = slashCommands.filter((entry) => {
       if (!needle) {
@@ -1166,17 +1200,17 @@ function renderCommandResults(commands: SlashCommand[]): void {
 }
 
 function pickCommand(entry: SlashCommand): void {
-  const start = commandStart ?? 0;
-  const end = commandEnd || input.selectionStart || input.value.length;
+  const command = commandQueryAtCaret(input);
   hideCommandMenu();
-  const replacement = `/${entry.name} `;
-  const before = input.value.slice(0, start);
-  const after = input.value.slice(end);
-  input.value = `${before}${replacement}${after}`;
-  const caret = start + replacement.length;
-  input.setSelectionRange(caret, caret);
+  if (!command) {
+    return;
+  }
+  const replacement = document.createTextNode(`/${entry.name} `);
+  command.range.deleteContents();
+  command.range.insertNode(replacement);
+  placeCaretAfter(replacement);
   input.focus();
-  resizeInput();
+  composerChanged();
 }
 
 function hideAttachMenu(): void {
@@ -1219,111 +1253,61 @@ attachButton.addEventListener("click", (event) => {
   }
 });
 
-function mentionQueryAtCaret(): { start: number; end: number; query: string } | undefined {
-  const caret = input.selectionStart ?? input.value.length;
-  const before = input.value.slice(0, caret);
-  const match = /(^|[\s(])@([^@\n]*)$/.exec(before);
-  if (!match) {
-    return undefined;
-  }
-  const query = match[2] ?? "";
-  const start = caret - query.length - 1;
-  return { start, end: caret, query };
-}
-
 function scheduleMentionSearch(): void {
   if (mentionSearchTimer) {
     clearTimeout(mentionSearchTimer);
   }
   mentionSearchTimer = setTimeout(() => {
     mentionSearchTimer = undefined;
-    const mention = mentionQueryAtCaret();
+    const mention = composerMentionQuery(input);
     if (!mention) {
+      pendingMentionRange = undefined;
       hideMentionMenu();
       return;
     }
-    mentionStart = mention.start;
-    mentionEnd = mention.end;
+    pendingMentionRange = mention.range.cloneRange();
     mentionRequestId += 1;
     const requestId = mentionRequestId;
     const query = mention.query.trim();
-    if (query.length === 0) {
-      mentionBrowsing = true;
-      if (mentionBrowseDir === "" && mention.query.length === 0) {
-        mentionBrowseDir = "";
-      }
-      post({ type: "browseFiles", directory: mentionBrowseDir, requestId });
-    } else {
-      mentionBrowsing = false;
-      post({ type: "searchFiles", query, requestId });
-    }
+    post({ type: "searchFiles", query, requestId });
   }, 80);
 }
 
-function mentionRowLabel(file: FileSearchEntry, browsing: boolean): string {
-  return browsing ? file.label : file.description;
+function mentionEntryPath(file: FileSearchEntry): string {
+  return file.description.replace(/\\/g, "/");
 }
 
-function browseIntoMention(file: FileSearchEntry): void {
-  const relative = file.description.replace(/\\/g, "/");
-  mentionBrowseDir = relative;
-  mentionRequestId += 1;
-  post({ type: "browseFiles", directory: relative, requestId: mentionRequestId });
-}
-
-function renderMentionBreadcrumb(directory: string, parentDirectory: string | null): void {
-  const crumb = document.createElement("div");
-  crumb.className = "mention-breadcrumb";
-  const up = document.createElement("button");
-  up.type = "button";
-  up.textContent = "…";
-  up.title = "Up";
-  up.disabled = parentDirectory === null && directory.length === 0;
-  up.addEventListener("mousedown", (event) => {
-    event.preventDefault();
-    mentionBrowseDir = parentDirectory ?? "";
-    mentionRequestId += 1;
-    post({ type: "browseFiles", directory: mentionBrowseDir, requestId: mentionRequestId });
-  });
-  crumb.appendChild(up);
-  const label = document.createElement("span");
-  label.textContent = directory.length > 0 ? directory : "Workspace";
-  crumb.appendChild(label);
-  mentionMenu.appendChild(crumb);
-}
-
-function renderMentionResults(files: FileSearchEntry[], options?: { browse?: boolean; directory?: string; parentDirectory?: string | null }): void {
-  mentionMenu.textContent = "";
-  const browsing = options?.browse === true;
-  if (browsing) {
-    renderMentionBreadcrumb(options.directory ?? "", options.parentDirectory ?? null);
+/** Narrow the `@` query to a folder prefix (append `path/` after `@`). */
+function narrowMentionToDirectory(file: FileSearchEntry): void {
+  const mention = composerMentionQuery(input);
+  if (!mention) {
+    return;
   }
+  applyMentionQueryText(input, mention.range, `@${mentionEntryPath(file)}/`);
+  input.focus();
+  scheduleMentionSearch();
+}
+
+function renderMentionResults(files: FileSearchEntry[]): void {
+  mentionMenu.textContent = "";
   if (files.length === 0) {
-    if (!browsing) {
-      mentionMenu.classList.add("hidden");
-      return;
-    }
-    const empty = document.createElement("div");
-    empty.className = "menu-empty";
-    empty.textContent = "Empty folder";
-    mentionMenu.appendChild(empty);
-    mentionMenu.classList.remove("hidden");
+    mentionMenu.classList.add("hidden");
     return;
   }
   files.forEach((file, index) => {
     const row = document.createElement("button");
     row.className = `mention-row${index === mentionActiveIndex ? " active" : ""}`;
     row.setAttribute("role", "option");
-    const line = mentionRowLabel(file, browsing);
-    row.innerHTML = `${renderFileIcon(file)}<span class="mention-line" title="${escapeHtml(line)}">${escapeHtml(line)}</span>`;
+    const pathText = mentionEntryPath(file);
+    row.innerHTML = `${renderFileIcon(file)}<span class="mention-row-main"><span class="mention-label">${escapeHtml(file.label)}</span><span class="mention-desc" title="${escapeHtml(pathText)}">${escapeHtml(pathText)}</span></span>`;
     row.addEventListener("mouseenter", () => {
       mentionActiveIndex = index;
       syncMentionActiveRow();
     });
     row.addEventListener("mousedown", (event) => {
       event.preventDefault();
-      if (file.isDirectory && browsing) {
-        browseIntoMention(file);
+      if (file.isDirectory) {
+        narrowMentionToDirectory(file);
         return;
       }
       pickMention(file);
@@ -1348,10 +1332,10 @@ function syncMentionActiveRow(): void {
 }
 
 function pickMention(file: FileSearchEntry): void {
-  const start = mentionStart ?? 0;
-  const end = mentionEnd || input.selectionStart || input.value.length;
+  const range = composerMentionQuery(input)?.range.cloneRange();
   hideMentionMenu();
-  post({ type: "selectMention", path: file.path, start, end });
+  pendingMentionRange = range;
+  post({ type: "selectMention", path: file.path });
 }
 
 input.addEventListener("keydown", (event) => {
@@ -1399,8 +1383,8 @@ input.addEventListener("keydown", (event) => {
     event.preventDefault();
     event.stopPropagation();
     const file = mentionResults[mentionActiveIndex];
-    if (file?.isDirectory && mentionBrowsing) {
-      browseIntoMention(file);
+    if (file?.isDirectory) {
+      narrowMentionToDirectory(file);
     } else if (file) {
       pickMention(file);
     }
@@ -1409,8 +1393,8 @@ input.addEventListener("keydown", (event) => {
   if (mentionOpen && event.key === "Enter" && !event.shiftKey && mentionResults.length > 0) {
     event.preventDefault();
     const file = mentionResults[mentionActiveIndex];
-    if (file?.isDirectory && mentionBrowsing) {
-      browseIntoMention(file);
+    if (file?.isDirectory) {
+      narrowMentionToDirectory(file);
     } else if (file) {
       pickMention(file);
     }
@@ -1418,7 +1402,14 @@ input.addEventListener("keydown", (event) => {
   }
   if (mentionOpen && event.key === "Escape") {
     event.preventDefault();
+    pendingMentionRange = undefined;
     hideMentionMenu();
+    return;
+  }
+  if (event.key === "Enter" && event.shiftKey) {
+    event.preventDefault();
+    insertLineBreak(input);
+    composerChanged();
     return;
   }
   if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
@@ -1428,8 +1419,7 @@ input.addEventListener("keydown", (event) => {
 });
 
 input.addEventListener("input", () => {
-  resizeInput();
-  scheduleComposerMenus();
+  composerChanged();
 });
 
 input.addEventListener("paste", (event) => {
@@ -1456,6 +1446,12 @@ input.addEventListener("paste", (event) => {
     });
     break;
   }
+  const plain = event.clipboardData?.getData("text/plain");
+  if (plain) {
+    event.preventDefault();
+    insertPlainText(input, plain);
+    composerChanged();
+  }
 });
 
 usageWrap.addEventListener("mouseenter", () => {
@@ -1466,11 +1462,6 @@ usageWrap.addEventListener("mouseenter", () => {
 usageWrap.addEventListener("mouseleave", () => usageTip.classList.add("hidden"));
 usageWrap.addEventListener("focus", () => usageTip.classList.remove("hidden"));
 usageWrap.addEventListener("blur", () => usageTip.classList.add("hidden"));
-
-function resizeInput(): void {
-  input.style.height = "auto";
-  input.style.height = `${Math.min(input.scrollHeight, 200)}px`;
-}
 
 function toggleComposerPicker(menu: HTMLElement, button: HTMLButtonElement): void {
   const willOpen = menu.classList.contains("hidden");
@@ -1613,6 +1604,8 @@ function handleHostMessage(message: HostMessage): void {
       setCompactChat(state.compactChat ?? false);
       renderSession(state.session);
       renderContexts(state.contexts);
+      clearComposer(input);
+      resizeComposer(input);
       setTranscript(state.items);
       setBusy(state.busy);
       renderSessions(state.sessions);
@@ -1671,34 +1664,38 @@ function handleHostMessage(message: HostMessage): void {
       break;
     case "cleared":
       setTranscript([]);
+      clearComposer(input);
+      resizeComposer(input);
       break;
-    case "insertText": {
-      const start = mentionStart ?? input.selectionStart ?? input.value.length;
-      mentionStart = undefined;
-      const before = input.value.slice(0, start);
-      const after = input.value.slice(start);
-      input.value = `${before}${message.text}${after}`;
-      const caret = start + message.text.length;
-      input.setSelectionRange(caret, caret);
+    case "inlineMentionAdded": {
+      const token = createComposerMentionToken(message.chip);
+      if (pendingMentionRange) {
+        insertMentionToken(input, token, pendingMentionRange);
+        pendingMentionRange = undefined;
+      } else {
+        input.appendChild(token);
+        const spacer = document.createTextNode(" \u200b");
+        token.after(spacer);
+        placeCaretAfter(spacer);
+      }
+      composerChanged();
       input.focus();
-      resizeInput();
       break;
     }
-    case "replaceInputRange": {
-      const before = input.value.slice(0, message.start);
-      const after = input.value.slice(message.end);
-      input.value = `${before}${message.text}${after}`;
-      const caret = message.start + message.text.length;
-      input.setSelectionRange(caret, caret);
+    case "insertText":
+      insertPlainText(input, message.text);
+      composerChanged();
       input.focus();
-      resizeInput();
       break;
-    }
+    case "replaceInputRange":
+      replaceTextRange(input, message.start, message.end, message.text);
+      composerChanged();
+      input.focus();
+      break;
     case "fileSearchResults": {
       if (message.requestId !== mentionRequestId) {
         break;
       }
-      mentionBrowsing = false;
       mentionResults = message.files;
       mentionActiveIndex = 0;
       renderMentionResults(message.files);
@@ -1708,16 +1705,9 @@ function handleHostMessage(message: HostMessage): void {
       if (message.requestId !== mentionRequestId) {
         break;
       }
-      mentionBrowsing = true;
-      mentionBrowseDir = message.directory;
-      mentionBrowseParent = message.parentDirectory;
       mentionResults = message.files;
       mentionActiveIndex = 0;
-      renderMentionResults(message.files, {
-        browse: true,
-        directory: message.directory,
-        parentDirectory: message.parentDirectory,
-      });
+      renderMentionResults(message.files);
       break;
     }
   }
@@ -1725,5 +1715,6 @@ function handleHostMessage(message: HostMessage): void {
 
 post({ type: "ready" });
 setBusy(false);
-resizeInput();
+syncComposerEmptyState(input);
+resizeComposer(input);
 input.focus();

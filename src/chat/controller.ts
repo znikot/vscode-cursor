@@ -46,6 +46,12 @@ import {
   withFastParam,
 } from "./modelId.ts";
 import { chipToPromptSection, diagnosticsChip, fileChip, selectionChip } from "./context.ts";
+import {
+  directoryPathsFromFiles,
+  filterWorkspaceEntries,
+  WORKSPACE_FILE_INDEX_LIMIT,
+  WORKSPACE_FILE_SEARCH_EXCLUDE,
+} from "./workspaceFileIndex.ts";
 import { stripCursorHarnessMarkup } from "./transcriptSanitize.ts";
 import { fetchCursorPlanUsage, readCursorSessionToken } from "../cursor/planUsage.ts";
 import {
@@ -95,7 +101,9 @@ export class ChatController implements vscode.Disposable {
   private planUsage: SessionUsage | undefined;
   private planUsageRefresh: ReturnType<typeof setInterval> | undefined;
   private planUsageInFlight = false;
-  private workspaceFileCache: { fetchedAt: number; paths: vscode.Uri[] } | undefined;
+  private workspaceFileCache:
+    | { fetchedAt: number; files: FileSearchEntry[]; directories: FileSearchEntry[] }
+    | undefined;
   private items: ChatItem[] = [];
   private readonly itemById = new Map<string, ChatItem>();
   private readonly toolByCallId = new Map<string, string>();
@@ -968,9 +976,9 @@ export class ChatController implements vscode.Disposable {
 
   /* ------------------------------- prompt ------------------------------- */
 
-  async send(text: string): Promise<void> {
+  async send(text: string, inlineMentions: ContextChip[] = []): Promise<void> {
     const prompt = text.trim();
-    if (prompt.length === 0) {
+    if (prompt.length === 0 && inlineMentions.length === 0 && this.contexts.length === 0) {
       return;
     }
     if (!(await this.ensureReady())) {
@@ -982,9 +990,10 @@ export class ChatController implements vscode.Disposable {
       return;
     }
 
-    const chips = this.contexts;
+    const attachmentChips = this.contexts;
     this.contexts = [];
     this.post({ type: "contexts", contexts: this.contexts });
+    const chips = [...attachmentChips, ...inlineMentions];
 
     const userItem: UserItem = {
       kind: "user",
@@ -1834,14 +1843,42 @@ export class ChatController implements vscode.Disposable {
     });
   }
 
-  private async workspaceFiles(): Promise<vscode.Uri[]> {
+  private async ensureWorkspaceFileIndex(): Promise<{
+    files: FileSearchEntry[];
+    directories: FileSearchEntry[];
+  }> {
     const now = Date.now();
     if (this.workspaceFileCache && now - this.workspaceFileCache.fetchedAt < 30_000) {
-      return this.workspaceFileCache.paths;
+      return this.workspaceFileCache;
     }
-    const paths = await vscode.workspace.findFiles("**/*", "**/{node_modules,.git,dist,out,build}/**", 4000);
-    this.workspaceFileCache = { fetchedAt: now, paths };
-    return paths;
+    const paths = await vscode.workspace.findFiles(
+      "**/*",
+      WORKSPACE_FILE_SEARCH_EXCLUDE,
+      WORKSPACE_FILE_INDEX_LIMIT,
+    );
+    const root = this.workspaceRootUri();
+    const files = paths.map((uri) => {
+      const entry = this.fileSearchEntry(uri, false);
+      if (root) {
+        entry.description = pathRelativeToWorkspaceRoot(root.fsPath, uri.fsPath);
+      }
+      return entry;
+    });
+    let directories: FileSearchEntry[] = [];
+    if (root) {
+      const dirRels = directoryPathsFromFiles(
+        root.fsPath,
+        paths.map((uri) => uri.fsPath),
+      );
+      directories = dirRels.map((rel) => {
+        const uri = vscode.Uri.joinPath(root, ...rel.split("/"));
+        const entry = this.fileSearchEntry(uri, true);
+        entry.description = rel;
+        return entry;
+      });
+    }
+    this.workspaceFileCache = { fetchedAt: now, files, directories };
+    return this.workspaceFileCache;
   }
 
   private fileSearchEntry(uri: vscode.Uri, isDirectory: boolean): FileSearchEntry {
@@ -1895,7 +1932,7 @@ export class ChatController implements vscode.Disposable {
           const aDir = Boolean(a.isDirectory);
           const bDir = Boolean(b.isDirectory);
           if (aDir !== bDir) {
-            return aDir ? -1 : 1;
+            return aDir ? 1 : -1;
           }
           return a.label.localeCompare(b.label);
         });
@@ -1917,32 +1954,57 @@ export class ChatController implements vscode.Disposable {
     });
   }
 
-  async searchWorkspaceFiles(query: string, requestId: number): Promise<void> {
-    const files = await this.workspaceFiles();
-    const needle = query.trim().toLowerCase();
-    const entries: FileSearchEntry[] = files
-      .map((uri) => this.fileSearchEntry(uri, false))
-      .filter((entry) => {
-        if (!needle) {
-          return true;
+  /** Open `file:` tabs in editor groups; active editor first. */
+  private openWorkspaceFileTabPaths(): string[] {
+    const ordered: string[] = [];
+    const seen = new Set<string>();
+    const push = (fsPath: string): void => {
+      const key = path.normalize(fsPath);
+      if (seen.has(key)) {
+        return;
+      }
+      seen.add(key);
+      ordered.push(fsPath);
+    };
+    const active = vscode.window.activeTextEditor?.document.uri;
+    if (active?.scheme === "file") {
+      push(active.fsPath);
+    }
+    for (const group of vscode.window.tabGroups.all) {
+      for (const tab of group.tabs) {
+        const uri = tabInputUri(tab.input);
+        if (uri?.scheme === "file") {
+          push(uri.fsPath);
         }
-        return (
-          entry.label.toLowerCase().includes(needle) ||
-          entry.description.toLowerCase().includes(needle)
-        );
-      })
-      .sort((a, b) => a.description.localeCompare(b.description))
-      .slice(0, 40);
+      }
+    }
+    return ordered;
+  }
+
+  async searchWorkspaceFiles(query: string, requestId: number): Promise<void> {
+    const { files, directories } = await this.ensureWorkspaceFileIndex();
+    const root = this.workspaceRootUri();
+    const openPaths = this.openWorkspaceFileTabPaths();
+    const entries = filterWorkspaceEntries(files, directories, {
+      query,
+      prioritizedOpenPaths: openPaths,
+      createEntryForPath: (fsPath) => {
+        const entry = this.fileSearchEntry(vscode.Uri.file(fsPath), false);
+        if (root) {
+          entry.description = pathRelativeToWorkspaceRoot(root.fsPath, fsPath);
+        }
+        return entry;
+      },
+    });
     this.post({ type: "fileSearchResults", requestId, files: entries });
   }
 
   /** `@` mention picked from the in-composer file list. */
-  async selectMention(filePath: string, start: number, end: number): Promise<void> {
+  async selectMention(filePath: string): Promise<void> {
     const uri = vscode.Uri.file(filePath);
     const editor = vscode.window.activeTextEditor;
-    this.addContext(fileChip(uri, editor));
-    const relative = vscode.workspace.asRelativePath(uri, false);
-    this.post({ type: "replaceInputRange", start, end, text: `@${relative} ` });
+    const chip = fileChip(uri, editor);
+    this.post({ type: "inlineMentionAdded", chip });
   }
 
   removeContext(id: string): void {
@@ -1957,7 +2019,7 @@ export class ChatController implements vscode.Disposable {
       case "ready":
         break;
       case "send":
-        void this.send(message.text);
+        void this.send(message.text, message.mentions ?? []);
         break;
       case "cancel":
         void this.cancel();
@@ -1989,7 +2051,7 @@ export class ChatController implements vscode.Disposable {
         void this.browseWorkspaceFiles(message.directory, message.requestId);
         break;
       case "selectMention":
-        void this.selectMention(message.path, message.start, message.end);
+        void this.selectMention(message.path);
         break;
       case "attachKind":
         void this.attachKind(message.kind);
@@ -2256,6 +2318,19 @@ function errorMessage(error: unknown): string {
 
 function delayMs(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function tabInputUri(input: vscode.TabInput): vscode.Uri | undefined {
+  if (input instanceof vscode.TabInputText) {
+    return input.uri;
+  }
+  if (input instanceof vscode.TabInputTextDiff) {
+    return input.modified;
+  }
+  if (input instanceof vscode.TabInputCustom) {
+    return input.uri;
+  }
+  return undefined;
 }
 
 function extensionVersion(context: vscode.ExtensionContext): string {

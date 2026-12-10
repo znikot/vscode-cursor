@@ -35,7 +35,16 @@ const html = `<!DOCTYPE html><html><body>
         <div class="composer-input-wrap">
           <div id="commandMenu" class="mention-menu command-menu hidden"></div>
           <div id="mentionMenu" class="mention-menu hidden"></div>
-          <textarea id="input"></textarea>
+          <div id="composerField" class="composer-field">
+            <div
+              id="input"
+              class="composer-editable is-empty"
+              contenteditable="true"
+              role="textbox"
+              aria-multiline="true"
+              data-placeholder="Ask Cursor…"
+            ></div>
+          </div>
         </div>
         <div class="composer-row">
           <div class="composer-picker">
@@ -201,11 +210,12 @@ test("clicking a permission option reports the choice", async () => {
 });
 
 test("sending a message posts the prompt and clears the composer", async () => {
-  const input = document.querySelector<HTMLTextAreaElement>("#input")!;
-  input.value = "do it";
+  const input = document.querySelector<HTMLDivElement>("#input")!;
+  input.textContent = "do it";
+  input.classList.remove("is-empty");
   document.querySelector<HTMLButtonElement>("#send")!.click();
   assert.deepEqual(posted.at(-1), { type: "send", text: "do it" });
-  assert.equal(input.value, "");
+  assert.equal(input.textContent, "");
 });
 
 test("contexts render as removable chips", async () => {
@@ -218,6 +228,39 @@ test("contexts render as removable chips", async () => {
   assert.ok(chip, "context chip should render");
   chip!.querySelector<HTMLButtonElement>(".chip-remove")!.click();
   assert.deepEqual(posted.at(-1), { type: "removeContext", id: "c1" });
+});
+
+test("@ file mentions mix with text in the composer and send separately from the attach bar", async () => {
+  const input = document.querySelector<HTMLDivElement>("#input")!;
+  input.textContent = "check ";
+  input.classList.remove("is-empty");
+  host({
+    type: "inlineMentionAdded",
+    chip: { id: "m2", kind: "file", label: "b.ts", detail: "src/b.ts", path: "/ws/src/b.ts" },
+  });
+  await tick();
+  input.appendChild(document.createTextNode(" please"));
+  assert.equal(document.querySelectorAll("#contexts .ctx-chip").length, 0);
+  const inline = input.querySelector(".composer-token");
+  assert.ok(inline, "mention chip should live inside the editable composer");
+  const postsBeforeRemove = posted.length;
+  inline!.querySelector<HTMLButtonElement>(".chip-remove")!.click();
+  await tick();
+  assert.equal(input.querySelectorAll(".composer-token").length, 0);
+  assert.equal(posted.length, postsBeforeRemove, "inline mention remove should stay local");
+
+  input.textContent = "again ";
+  host({
+    type: "inlineMentionAdded",
+    chip: { id: "m3", kind: "file", label: "b.ts", detail: "src/b.ts", path: "/ws/src/b.ts" },
+  });
+  await tick();
+  document.querySelector<HTMLButtonElement>("#send")!.click();
+  assert.deepEqual(posted.at(-1), {
+    type: "send",
+    text: "again",
+    mentions: [{ id: "m3", kind: "file", label: "b.ts", detail: "src/b.ts", path: "/ws/src/b.ts" }],
+  });
 });
 
 test("busy state shows stop but keeps send for follow-up prompts", async () => {
@@ -553,24 +596,21 @@ test("fast toggle reflects the model parameter and reports changes", async () =>
   assert.ok(fastButton.classList.contains("hidden"), "no fast parameter means no toggle");
 });
 
-test("@ in the composer opens an in-chat file search and inserts the mention", async () => {
-  const input = document.querySelector<HTMLTextAreaElement>("#input")!;
+test("@ in the composer opens an in-chat file search", async () => {
+  const input = document.querySelector<HTMLDivElement>("#input")!;
   const before = posted.length;
-  input.value = "look at @src";
-  input.setSelectionRange(input.value.length, input.value.length);
+  input.textContent = "look at @src";
+  input.classList.remove("is-empty");
+  const range = document.createRange();
+  range.selectNodeContents(input);
+  range.collapse(false);
+  const selection = dom.window.getSelection()!;
+  selection.removeAllRanges();
+  selection.addRange(range);
   input.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
   await new Promise((resolve) => setTimeout(resolve, 100));
   const search = posted.slice(before).find((message) => message.type === "searchFiles");
   assert.ok(search, "typing @ should search workspace files");
-
-  host({
-    type: "replaceInputRange",
-    start: 8,
-    end: 12,
-    text: "@src/agent.ts ",
-  });
-  await tick();
-  assert.equal(input.value, "look at @src/agent.ts ");
 });
 
 test("clearing removes the transcript", async () => {

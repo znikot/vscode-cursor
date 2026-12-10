@@ -23,6 +23,7 @@ export interface StubState {
   activeEditor: any;
   quickPickResult: any;
   diagnostics: any[];
+  tabGroups: { tabs: { input: unknown }[] }[];
 }
 
 export function createStubState(settings: Record<string, unknown>): StubState {
@@ -40,6 +41,7 @@ export function createStubState(settings: Record<string, unknown>): StubState {
     activeEditor: undefined,
     quickPickResult: undefined,
     diagnostics: [],
+    tabGroups: [],
   };
 }
 
@@ -174,7 +176,31 @@ export function createVscodeStub(state: StubState): any {
     onDidChangeActiveTerminal: eventShim,
     registerTerminalProfileProvider: () => disposable,
     onDidChangeActiveTextEditor: eventShim,
+    tabGroups: {
+      get all() {
+        return state.tabGroups;
+      },
+    },
   };
+
+  class TabInputText {
+    uri: any;
+    constructor(uri: any) {
+      this.uri = uri;
+    }
+  }
+  class TabInputTextDiff {
+    modified: any;
+    constructor(modified: any) {
+      this.modified = modified;
+    }
+  }
+  class TabInputCustom {
+    uri: any;
+    constructor(uri: any) {
+      this.uri = uri;
+    }
+  }
 
   Object.defineProperty(window, "activeTextEditor", {
     get: () => state.activeEditor,
@@ -268,6 +294,9 @@ export function createVscodeStub(state: StubState): any {
         this.id = id;
       }
     },
+    TabInputText,
+    TabInputTextDiff,
+    TabInputCustom,
     window,
     workspace,
     commands,

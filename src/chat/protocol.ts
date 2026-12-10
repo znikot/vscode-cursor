@@ -74,6 +74,7 @@ export type HostMessage =
   | { type: "cleared" }
   | { type: "insertText"; text: string }
   | { type: "replaceInputRange"; start: number; end: number; text: string }
+  | { type: "inlineMentionAdded"; chip: ContextChip }
   | { type: "fileSearchResults"; requestId: number; files: FileSearchEntry[] }
   | {
       type: "fileBrowseResults";
@@ -93,7 +94,7 @@ export interface FileSearchEntry {
 
 export type WebviewMessage =
   | { type: "ready" }
-  | { type: "send"; text: string }
+  | { type: "send"; text: string; mentions?: ContextChip[] }
   | { type: "cancel" }
   | { type: "newSession" }
   | { type: "loadSession"; sessionId: string }
@@ -104,7 +105,7 @@ export type WebviewMessage =
   | { type: "pickFile" }
   | { type: "searchFiles"; query: string; requestId: number }
   | { type: "browseFiles"; directory: string; requestId: number }
-  | { type: "selectMention"; path: string; start: number; end: number }
+  | { type: "selectMention"; path: string }
   | { type: "attachKind"; kind: "selection" | "file" | "diagnostics" | "image" }
   | { type: "attachImage"; mimeType: string; data: string }
   | { type: "permission"; id: string; optionId: string }
