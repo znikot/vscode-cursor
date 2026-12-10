@@ -27,7 +27,7 @@ test("buildFileEditDiffPreview skips inline diff for very large files", () => {
   const newText = `${"line\n".repeat(2_999)}end\n`;
   const result = buildFileEditDiffPreview(oldText, newText);
   assert.equal(result.oversized, true);
-  assert.match(result.rows[0]?.kind === "context" ? result.rows[0].text : "", /too large/i);
+  assert.deepEqual(result.rows, []);
 });
 
 test("buildFileEditDiffPreview returns firstChangeLine in the same pass", () => {

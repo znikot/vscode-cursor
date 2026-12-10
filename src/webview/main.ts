@@ -125,6 +125,28 @@ function scrollIntoViewIfSupported(element: Element | null | undefined, options?
   }
 }
 
+/** Scroll the tab strip horizontally only — avoid `scrollIntoView` shifting the whole webview vertically. */
+function scrollSessionTabIntoView(tab: HTMLElement | null): void {
+  if (!tab) {
+    return;
+  }
+  const container = sessionTabsElement;
+  const tabLeft = tab.offsetLeft;
+  const tabRight = tabLeft + tab.offsetWidth;
+  const viewLeft = container.scrollLeft;
+  const viewRight = viewLeft + container.clientWidth;
+  if (tabLeft < viewLeft) {
+    container.scrollLeft = tabLeft;
+  } else if (tabRight > viewRight) {
+    container.scrollLeft = tabRight - container.clientWidth;
+  }
+}
+
+/** `scrollIntoView` on tabs can vertically scroll the webview root; keep the chrome pinned. */
+function pinRootScrollTop(): void {
+  window.scrollTo(0, 0);
+}
+
 function escapeHtml(value: string): string {
   return value
     .replace(/&/g, "&amp;")
@@ -432,7 +454,6 @@ function renderCollapsibleToolSummary(item: Extract<ChatItem, { kind: "tool" }>)
       ${hintHtml}
       ${focusOutput}
       ${badge}
-      <span class="tool-chevron" aria-hidden="true"></span>
     </span>
     ${locations}
   </summary>`;
@@ -551,7 +572,7 @@ function renderFileEditCard(
     </div>`;
   }
   const { add, del, rows, oversized, firstChangeLine } = buildFileEditDiffPreview(diff.oldText, diff.newText);
-  const hidePreview = compactChat && status === "completed";
+  const hidePreview = (compactChat && status === "completed") || oversized;
   const preview =
     hidePreview
       ? ""
@@ -935,11 +956,20 @@ function onTranscriptScroll(): void {
   post({ type: "loadOlderTranscript" });
 }
 
-function addItem(item: ChatItem): void {
+function addItem(item: ChatItem, insertBeforeId?: string): void {
   itemData.set(item.id, item);
   const element = renderItem(item);
   itemElements.set(item.id, element);
-  transcript.appendChild(element);
+  if (insertBeforeId) {
+    const before = itemElements.get(insertBeforeId);
+    if (before) {
+      transcript.insertBefore(element, before);
+    } else {
+      transcript.appendChild(element);
+    }
+  } else {
+    transcript.appendChild(element);
+  }
   if (item.kind === "user" && userMessageNavIndex >= 0) {
     userMessageNavIndex += 1;
   }
@@ -1283,6 +1313,7 @@ function renderOpenTabs(tabs: OpenSessionTab[]): void {
         }
       }
     });
+    pinRootScrollTop();
     updateSessionTabsScrollButtons();
     return;
   }
@@ -1308,7 +1339,8 @@ function renderOpenTabs(tabs: OpenSessionTab[]): void {
     sessionTabsElement.appendChild(tabElement);
   }
   const active = sessionTabsElement.querySelector<HTMLElement>(`.session-tab[data-session-id="${activeId ?? ""}"]`);
-  scrollIntoViewIfSupported(active, { inline: "nearest", block: "nearest" });
+  scrollSessionTabIntoView(active);
+  pinRootScrollTop();
   updateSessionTabsScrollButtons();
 }
 
@@ -1393,43 +1425,142 @@ function renderComposerPicker(
 }
 
 let imagePreviewBound = false;
+let imagePreviewScale = 1;
+let imagePreviewFitScale = 1;
+let imagePreviewDrag: { x: number; y: number; left: number; top: number } | undefined;
 
 function bindImagePreview(): void {
   if (imagePreviewBound) {
     return;
   }
   imagePreviewBound = true;
-  const overlay = document.getElementById("imagePreview");
-  const img = document.getElementById("imagePreviewImg") as HTMLImageElement | null;
-  const closeBtn = document.getElementById("imagePreviewClose");
-  const close = (): void => {
-    overlay?.classList.add("hidden");
-    if (img) {
-      img.removeAttribute("src");
+  const overlay = $("#imagePreview");
+  const stage = $("#imagePreviewStage");
+  const img = $<HTMLImageElement>("#imagePreviewImg");
+  const zoomLabel = $("#imagePreviewZoomLabel");
+  const applyScale = (): void => {
+    if (!img.naturalWidth) {
+      return;
     }
+    img.style.width = `${Math.max(1, Math.round(img.naturalWidth * imagePreviewScale))}px`;
+    img.style.height = `${Math.max(1, Math.round(img.naturalHeight * imagePreviewScale))}px`;
+    zoomLabel.textContent = `${Math.round(imagePreviewScale * 100)}%`;
   };
-  closeBtn?.addEventListener("click", close);
-  overlay?.addEventListener("click", (event) => {
+  const computeFit = (): number => {
+    if (!img.naturalWidth) {
+      return 1;
+    }
+    const vw = Math.max(1, stage.clientWidth - 32);
+    const vh = Math.max(1, stage.clientHeight - 32);
+    return Math.min(vw / img.naturalWidth, vh / img.naturalHeight, 1);
+  };
+  const setFit = (): void => {
+    imagePreviewScale = computeFit();
+    imagePreviewFitScale = imagePreviewScale;
+    applyScale();
+  };
+  const setActual = (): void => {
+    imagePreviewScale = 1;
+    applyScale();
+  };
+  const zoomBy = (factor: number): void => {
+    imagePreviewScale = Math.min(8, Math.max(0.08, imagePreviewScale * factor));
+    applyScale();
+  };
+  const close = (): void => {
+    overlay.classList.add("hidden");
+    document.body.classList.remove("image-preview-open");
+    img.removeAttribute("src");
+    imagePreviewDrag = undefined;
+    img.classList.remove("dragging");
+  };
+  $("#imagePreviewClose").addEventListener("click", close);
+  $("#imagePreviewZoomIn").addEventListener("click", () => zoomBy(1.2));
+  $("#imagePreviewZoomOut").addEventListener("click", () => zoomBy(1 / 1.2));
+  $("#imagePreviewFit").addEventListener("click", () => setFit());
+  $("#imagePreviewActual").addEventListener("click", () => setActual());
+  img.addEventListener("load", () => setFit());
+  stage.addEventListener(
+    "wheel",
+    (event) => {
+      if (!event.ctrlKey && !event.metaKey) {
+        return;
+      }
+      event.preventDefault();
+      zoomBy(event.deltaY < 0 ? 1.12 : 1 / 1.12);
+    },
+    { passive: false },
+  );
+  img.addEventListener("pointerdown", (event) => {
+    if (event.button !== 0) {
+      return;
+    }
+    imagePreviewDrag = {
+      x: event.clientX,
+      y: event.clientY,
+      left: stage.scrollLeft,
+      top: stage.scrollTop,
+    };
+    img.classList.add("dragging");
+    img.setPointerCapture(event.pointerId);
+  });
+  img.addEventListener("pointermove", (event) => {
+    if (!imagePreviewDrag) {
+      return;
+    }
+    stage.scrollLeft = imagePreviewDrag.left - (event.clientX - imagePreviewDrag.x);
+    stage.scrollTop = imagePreviewDrag.top - (event.clientY - imagePreviewDrag.y);
+  });
+  const endDrag = (): void => {
+    imagePreviewDrag = undefined;
+    img.classList.remove("dragging");
+  };
+  img.addEventListener("pointerup", endDrag);
+  img.addEventListener("pointercancel", endDrag);
+  overlay.addEventListener("click", (event) => {
     if (event.target === overlay) {
       close();
     }
   });
   window.addEventListener("keydown", (event) => {
-    if (event.key === "Escape" && overlay && !overlay.classList.contains("hidden")) {
+    if (event.key === "Escape" && !overlay.classList.contains("hidden")) {
       close();
+    }
+  });
+  window.addEventListener("resize", () => {
+    if (overlay.classList.contains("hidden")) {
+      return;
+    }
+    if (Math.abs(imagePreviewScale - imagePreviewFitScale) < 0.02) {
+      setFit();
     }
   });
 }
 
 function openImagePreview(src: string): void {
   bindImagePreview();
-  const overlay = document.getElementById("imagePreview");
-  const img = document.getElementById("imagePreviewImg") as HTMLImageElement | null;
-  if (!overlay || !img) {
-    return;
-  }
+  const overlay = $("#imagePreview");
+  const img = $<HTMLImageElement>("#imagePreviewImg");
+  const stage = $("#imagePreviewStage");
+  imagePreviewScale = 1;
+  imagePreviewFitScale = 1;
+  stage.scrollLeft = 0;
+  stage.scrollTop = 0;
   img.src = src;
   overlay.classList.remove("hidden");
+  document.body.classList.add("image-preview-open");
+  if (img.complete && img.naturalWidth > 0) {
+    const fit = Math.min(
+      Math.max(1, stage.clientWidth - 32) / img.naturalWidth,
+      Math.max(1, stage.clientHeight - 32) / img.naturalHeight,
+      1,
+    );
+    imagePreviewScale = fit;
+    imagePreviewFitScale = fit;
+    img.style.width = `${Math.max(1, Math.round(img.naturalWidth * fit))}px`;
+    img.style.height = `${Math.max(1, Math.round(img.naturalHeight * fit))}px`;
+    $("#imagePreviewZoomLabel").textContent = `${Math.round(fit * 100)}%`;
+  }
 }
 
 function userAttachmentToChip(attachment: UserMessageAttachment): ContextChip {
@@ -2190,7 +2321,7 @@ function handleHostMessage(message: HostMessage): void {
       if (!transcriptMatchesSession()) {
         break;
       }
-      addItem(message.item);
+      addItem(message.item, message.insertBeforeId);
       break;
     case "item.patch":
       if (!transcriptMatchesSession()) {

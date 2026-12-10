@@ -89,7 +89,7 @@ export interface ViewState {
 export type HostMessage =
   | { type: "state"; state: ViewState }
   | { type: "session"; session: SessionSummary }
-  | { type: "item.add"; item: ChatItem }
+  | { type: "item.add"; item: ChatItem; insertBeforeId?: string }
   | { type: "item.patch"; id: string; patch: Partial<ChatItem> }
   | { type: "item.delta"; id: string; text: string }
   | { type: "item.remove"; id: string }

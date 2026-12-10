@@ -118,9 +118,19 @@ export function renderChatHtml(webview: vscode.Webview, extensionUri: vscode.Uri
         </div>
       </div>
     </footer>
-    <div id="imagePreview" class="image-preview hidden" role="dialog" aria-modal="true" aria-label="Image preview">
-      <button type="button" class="ghost image-preview-close" id="imagePreviewClose" aria-label="Close preview"><span class="codicon codicon-close"></span></button>
-      <img id="imagePreviewImg" alt="" />
+  </div>
+  <div id="imagePreview" class="image-preview hidden" role="dialog" aria-modal="true" aria-label="Image preview">
+    <button type="button" class="ghost image-preview-close" id="imagePreviewClose" title="Close (Esc)" aria-label="Close preview"><span class="codicon codicon-close"></span></button>
+    <div class="image-preview-stage" id="imagePreviewStage">
+      <img id="imagePreviewImg" alt="" draggable="false" />
+    </div>
+    <div class="image-preview-toolbar" role="toolbar" aria-label="Zoom">
+      <button type="button" class="ghost" id="imagePreviewZoomOut" title="Zoom out" aria-label="Zoom out"><span class="codicon codicon-zoom-out"></span></button>
+      <span class="image-preview-zoom-label" id="imagePreviewZoomLabel">100%</span>
+      <button type="button" class="ghost" id="imagePreviewZoomIn" title="Zoom in" aria-label="Zoom in"><span class="codicon codicon-zoom-in"></span></button>
+      <span class="image-preview-toolbar-sep" aria-hidden="true"></span>
+      <button type="button" class="ghost image-preview-toolbar-text" id="imagePreviewFit" title="Fit to view">Fit</button>
+      <button type="button" class="ghost image-preview-toolbar-text" id="imagePreviewActual" title="Actual size">100%</button>
     </div>
   </div>
   <script nonce="${cspNonce}" src="${scriptUri}"></script>

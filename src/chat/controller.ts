@@ -84,6 +84,7 @@ import {
   olderTranscriptChunk,
   sliceTranscriptForUi,
 } from "./transcriptUiWindow.ts";
+import { placementForIncomingUserChunk } from "./transcriptOrder.ts";
 
 type Sink = (message: HostMessage) => void | PromiseLike<boolean>;
 
@@ -174,7 +175,6 @@ export class ChatController implements vscode.Disposable {
   private transcriptReplayMuted = false;
   /** First full-transcript row visible in the webview (0 = entire transcript sent). */
   private readonly uiTranscriptOffset = new Map<string, number>();
-
   constructor(context: vscode.ExtensionContext, log: vscode.LogOutputChannel) {
     this.context = context;
     this.loadPermissionGrants();
@@ -557,7 +557,7 @@ export class ChatController implements vscode.Disposable {
       return;
     }
     this.sessionSnapshots.set(this.sessionId, {
-      items: this.items,
+      items: structuredClone(this.items),
       contexts: this.contexts.map((chip) => ({ ...chip })),
       title: this.title,
       mode: this.mode,
@@ -633,7 +633,7 @@ export class ChatController implements vscode.Disposable {
     this.syncCurrentTabMeta();
     this.sessionId = sessionId;
     this.resetTranscriptUiWindow(sessionId, snapshot.items.length);
-    this.items = snapshot.items;
+    this.items = structuredClone(snapshot.items);
     this.rebuildTranscriptIndexes();
     this.contexts = snapshot.contexts.map((chip) => ({ ...chip }));
     this.title = snapshot.title;
@@ -700,6 +700,9 @@ export class ChatController implements vscode.Disposable {
           `restored session ${target} from extension UI history (${localHistory.items.length} messages)`,
         );
         this.activateCachedSession(target, localHistory);
+        void this.loadSessionInternal(target, { silent: true }).catch((error) => {
+          this.log.warn(`background session refresh failed: ${errorMessage(error)}`);
+        });
         return;
       }
       try {
@@ -1525,6 +1528,7 @@ export class ChatController implements vscode.Disposable {
           this.setBusy(false);
         }
         this.persistSession(this.sessionId);
+        this.captureActiveSessionSnapshot();
         this.postState();
       }
     }
@@ -1703,7 +1707,25 @@ export class ChatController implements vscode.Disposable {
   private appendItem(item: ChatItem): void {
     this.items.push(item);
     this.itemById.set(item.id, item);
+    if (item.kind === "tool") {
+      this.toolByCallId.set(item.toolCallId, item.id);
+    }
     this.post({ type: "item.add", item });
+  }
+
+  private insertItemAt(index: number, item: ChatItem): void {
+    const at = Math.min(Math.max(0, index), this.items.length);
+    this.items.splice(at, 0, item);
+    this.itemById.set(item.id, item);
+    if (item.kind === "tool") {
+      this.toolByCallId.set(item.toolCallId, item.id);
+    }
+    const next = this.items[at + 1];
+    this.post({
+      type: "item.add",
+      item,
+      ...(next ? { insertBeforeId: next.id } : {}),
+    });
   }
 
   private patchItem(id: string, patch: Partial<ChatItem>): void {
@@ -1751,10 +1773,12 @@ export class ChatController implements vscode.Disposable {
   }
 
   private closeStreams(): void {
+    let changed = false;
     if (this.activeAssistantId) {
       this.patchItem(this.activeAssistantId, { streaming: false } as Partial<ChatItem>);
       this.finishStreamRaw(this.activeAssistantId);
       this.activeAssistantId = undefined;
+      changed = true;
     }
     if (this.activeThinkingId) {
       this.patchItem(this.activeThinkingId, {
@@ -1763,6 +1787,10 @@ export class ChatController implements vscode.Disposable {
       } as Partial<ChatItem>);
       this.finishStreamRaw(this.activeThinkingId);
       this.activeThinkingId = undefined;
+      changed = true;
+    }
+    if (changed) {
+      this.captureActiveSessionSnapshot();
     }
   }
 
@@ -1840,18 +1868,34 @@ export class ChatController implements vscode.Disposable {
         }
         if (this.activeUserId) {
           this.appendSanitizedDelta(this.activeUserId, text, "user");
-        } else {
-          const raw = (this.pendingUserRaw ?? "") + text;
-          const clean = stripCursorHarnessMarkup(raw);
-          if (!clean.trim()) {
-            this.pendingUserRaw = raw;
-            return;
+          break;
+        }
+        const raw = (this.pendingUserRaw ?? "") + text;
+        const clean = stripCursorHarnessMarkup(raw);
+        if (!clean.trim()) {
+          this.pendingUserRaw = raw;
+          return;
+        }
+        this.pendingUserRaw = undefined;
+        const placement = placementForIncomingUserChunk(this.items, clean);
+        if (placement.type === "merge") {
+          const existing = this.items[placement.index];
+          if (existing?.kind === "user") {
+            this.activeUserId = existing.id;
+            if (!this.streamRawText.has(existing.id)) {
+              this.streamRawText.set(existing.id, existing.text);
+            }
+            this.appendSanitizedDelta(existing.id, text, "user");
+            break;
           }
-          this.pendingUserRaw = undefined;
-          const item: UserItem = { kind: "user", id: nextItemId("user"), text: clean, contexts: [], at: Date.now() };
-          this.streamRawText.set(item.id, raw);
+        }
+        const item: UserItem = { kind: "user", id: nextItemId("user"), text: clean, contexts: [], at: Date.now() };
+        this.streamRawText.set(item.id, raw);
+        this.activeUserId = item.id;
+        if (placement.type === "insert") {
+          this.insertItemAt(placement.index, item);
+        } else {
           this.appendItem(item);
-          this.activeUserId = item.id;
         }
         break;
       }

@@ -113,7 +113,7 @@ export function buildFileEditDiffPreview(
     return {
       add: 0,
       del: 0,
-      rows: [{ kind: "context", text: "File is too large to preview here — use Review." }],
+      rows: [],
       truncated: true,
       oversized: true,
       firstChangeLine: newLines.length > 0 ? 1 : undefined,
