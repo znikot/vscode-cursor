@@ -1,6 +1,6 @@
 import * as vscode from "vscode";
 import { buildAgentArgs, formatCommandLine } from "./agentArgs.ts";
-import { getConfig } from "./config.ts";
+import { getConfig, workspaceCwd } from "./config.ts";
 
 export interface OpenTerminalOptions {
   cwd?: string;
@@ -77,15 +77,7 @@ export class AgentTerminalManager implements vscode.Disposable {
 }
 
 export function defaultCwd(): string | undefined {
-  const active = vscode.window.activeTextEditor;
-  if (active && active.document.uri.scheme === "file") {
-    const folder = vscode.workspace.getWorkspaceFolder(active.document.uri);
-    if (folder) {
-      return folder.uri.fsPath;
-    }
-  }
-  const folders = vscode.workspace.workspaceFolders;
-  return folders && folders.length > 0 ? folders[0]?.uri.fsPath : undefined;
+  return workspaceCwd();
 }
 
 export function basename(path: string): string {

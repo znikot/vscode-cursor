@@ -13,6 +13,7 @@ export interface ContextChip {
   range?: { start: number; end: number };
   language?: string;
   text?: string;
+  mimeType?: string;
 }
 
 export type ChatItem =
@@ -46,6 +47,8 @@ export interface ThinkingItem {
   text: string;
   streaming: boolean;
   at: number;
+  /** Wall-clock end of the thought stream (for “Thought for Ns”). */
+  endedAt?: number;
 }
 
 export interface ToolDiff {
@@ -67,6 +70,11 @@ export interface ToolItem {
   diffs: ToolDiff[];
   locations: { path: string; line?: number }[];
   at: number;
+  completedAt?: number;
+  /** ACP shell session created for `execute` tools (`content.type === "terminal"`). */
+  terminalId?: string;
+  /** Fetch URL parsed from tool input (flat card). */
+  fetchUrl?: string;
 }
 
 export interface PlanItem {
@@ -177,6 +185,13 @@ export function applyToolPatch(
   }
   if (update.status) {
     next.status = update.status as ToolItem["status"];
+    if (
+      next.toolKind === "think" &&
+      (update.status === "completed" || update.status === "failed") &&
+      next.completedAt === undefined
+    ) {
+      next.completedAt = Date.now();
+    }
   }
   if (update.rawInput !== undefined) {
     next.input = stringifyInput(update.rawInput);
@@ -188,11 +203,20 @@ export function applyToolPatch(
     const diffs: ToolDiff[] = [];
     const texts: string[] = [];
     for (const entry of update.content) {
-      const block = entry as { type?: string; content?: { type?: string; text?: string }; path?: string; oldText?: string; newText?: string };
+      const block = entry as {
+        type?: string;
+        terminalId?: string;
+        content?: { type?: string; text?: string };
+        path?: string;
+        oldText?: string;
+        newText?: string;
+      };
       if (block.type === "diff" && typeof block.path === "string" && typeof block.newText === "string") {
         diffs.push({ path: block.path, oldText: block.oldText ?? undefined, newText: block.newText });
       } else if (block.type === "content" && block.content?.type === "text" && block.content.text) {
         texts.push(block.content.text);
+      } else if (block.type === "terminal" && typeof block.terminalId === "string") {
+        next.terminalId = block.terminalId;
       }
     }
     if (diffs.length > 0) {
@@ -208,5 +232,36 @@ export function applyToolPatch(
       ...(location.line ? { line: location.line } : {}),
     }));
   }
+  if (next.toolKind === "read" || next.toolKind === "delete" || next.toolKind === "move") {
+    next.output = undefined;
+  }
+  if (next.toolKind === "fetch") {
+    next.output = undefined;
+    const fetchUrl = fetchUrlFromToolInput(next.input);
+    if (fetchUrl) {
+      next.fetchUrl = fetchUrl;
+    }
+  }
+  if (next.toolKind === "search" && next.locations.length > 0) {
+    next.output = undefined;
+  }
   return next;
+}
+
+function fetchUrlFromToolInput(input?: string): string | undefined {
+  if (!input) {
+    return undefined;
+  }
+  try {
+    const value = JSON.parse(input) as Record<string, unknown>;
+    for (const key of ["url", "uri", "href"]) {
+      const candidate = value[key];
+      if (typeof candidate === "string" && candidate.length > 0) {
+        return candidate;
+      }
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
 }

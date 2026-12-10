@@ -47,8 +47,9 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand("cursorAgent.checkCli", () => checkCli(true)),
     vscode.commands.registerCommand("cursorAgent.showLog", () => log.show(true)),
     vscode.commands.registerCommand("cursorAgent.openSettings", () =>
-      vscode.commands.executeCommand("workbench.action.openSettings", "@ext:znikot.cursor-agent-cli"),
+      vscode.commands.executeCommand("workbench.action.openSettings", "@ext:znikot.cursor-agent"),
     ),
+    vscode.commands.registerCommand("cursorAgent.clearPermissionGrants", () => controller.clearPermissionGrants()),
     vscode.workspace.onDidChangeConfiguration((event) => {
       for (const key of ["executable", "acpArgs", "env", "trustWorkspace"]) {
         if (event.affectsConfiguration(`cursorAgent.${key}`)) {
@@ -56,16 +57,28 @@ export function activate(context: vscode.ExtensionContext): void {
           return;
         }
       }
+      if (event.affectsConfiguration("cursorAgent.compactChat")) {
+        controller.pushViewState();
+      }
     }),
   );
 
   void vscode.commands.executeCommand("setContext", "cursorAgent.busy", false);
   log.info(`Cursor Agent activated (executable: ${getConfig().executable})`);
+  controller.warmConnectionIfNeeded();
+  context.subscriptions.push(
+    vscode.workspace.onDidChangeWorkspaceFolders(() => controller.warmConnectionIfNeeded()),
+  );
   void checkCli(false);
 }
 
 export function deactivate(): void {
   // Everything is disposed through the extension context subscriptions.
+}
+
+/** Test hook: integration tests reset saved permission grants between scenarios. */
+export function getChatControllerForTests(): ChatController {
+  return controller;
 }
 
 async function focusChat(): Promise<void> {

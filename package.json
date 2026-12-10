@@ -1,5 +1,5 @@
 {
-  "name": "cursor-agent-cli",
+  "name": "cursor-agent",
   "displayName": "Cursor Agent",
   "description": "Cursor's coding agent inside VS Code: a native side-panel chat powered by the official cursor-agent CLI over the Agent Client Protocol (ACP).",
   "version": "0.1.0",
@@ -8,6 +8,10 @@
   "repository": {
     "type": "git",
     "url": "https://github.com/znikot/vscode-cursor.git"
+  },
+  "homepage": "https://github.com/znikot/vscode-cursor#readme",
+  "bugs": {
+    "url": "https://github.com/znikot/vscode-cursor/issues"
   },
   "engines": {
     "vscode": "^1.106.0"
@@ -118,6 +122,11 @@
         "title": "Open Settings",
         "category": "Cursor Agent",
         "icon": "$(gear)"
+      },
+      {
+        "command": "cursorAgent.clearPermissionGrants",
+        "title": "Clear Saved Permission Choices",
+        "category": "Cursor Agent"
       }
     ],
     "menus": {
@@ -241,12 +250,17 @@
         "cursorAgent.autoConnect": {
           "type": "boolean",
           "default": true,
-          "markdownDescription": "Start the agent as soon as the chat panel opens."
+          "markdownDescription": "Start `cursor-agent acp` when the workspace opens (in the background) so the first chat open is faster. Set false to connect only when you send a message or open chat."
         },
         "cursorAgent.restoreLastSession": {
           "type": "boolean",
           "default": false,
           "markdownDescription": "Reload the last session of this workspace when the chat panel opens. Off by default: `session/load` replays the whole history and can be slow; use **Resume Session…** instead."
+        },
+        "cursorAgent.compactChat": {
+          "type": "boolean",
+          "default": false,
+          "markdownDescription": "Compact chat layout: hide tool status icons on completed tools and collapse inline file-edit diff previews (file name and Open diff remain)."
         },
         "cursorAgent.autoApprove": {
           "type": "string",
@@ -256,7 +270,7 @@
             "always"
           ],
           "default": "never",
-          "markdownDescription": "Automatically answer permission requests. `readOnly` auto-allows read/search/fetch tools only."
+          "markdownDescription": "Automatically answer permission requests. `readOnly` auto-allows read/search/fetch tools only. Inline **Always allow** choices are saved globally in VS Code (across sessions) via `Clear Saved Permission Choices`."
         },
         "cursorAgent.trustWorkspace": {
           "type": "boolean",
@@ -314,6 +328,7 @@
   },
   "dependencies": {
     "dompurify": "^3.5.1",
+    "highlight.js": "^11.12.0",
     "marked": "^18.4.0"
   },
   "devDependencies": {

@@ -1,4 +1,5 @@
 import * as vscode from "vscode";
+import { resolveAgentWorkspaceCwd } from "./workspaceRoot.ts";
 
 export const SETTINGS_SECTION = "cursorAgent";
 
@@ -18,6 +19,7 @@ export interface ResolvedConfig {
   autoSubmitSelection: boolean;
   bracketedPaste: boolean;
   force: boolean;
+  compactChat: boolean;
 }
 
 export function getConfig(): ResolvedConfig {
@@ -43,6 +45,7 @@ export function getConfig(): ResolvedConfig {
     autoSubmitSelection: config.get<boolean>("autoSubmitSelection", false),
     bracketedPaste: config.get<boolean>("bracketedPaste", true),
     force: config.get<boolean>("force", false),
+    compactChat: config.get<boolean>("compactChat", false),
   };
 }
 
@@ -50,14 +53,22 @@ function nonEmpty(values: string[]): string[] {
   return values.map((value) => value.trim()).filter((value) => value.length > 0);
 }
 
-export function workspaceCwd(): string | undefined {
-  const active = vscode.window.activeTextEditor;
-  if (active && active.document.uri.scheme === "file") {
-    const folder = vscode.workspace.getWorkspaceFolder(active.document.uri);
-    if (folder) {
-      return folder.uri.fsPath;
-    }
+/** Stable id for persisting the last ACP session (workspace file URI or single-folder URI). */
+export function workspaceSessionKey(): string {
+  const workspaceFile = vscode.workspace.workspaceFile;
+  if (workspaceFile) {
+    return workspaceFile.toString();
   }
-  const folders = vscode.workspace.workspaceFolders;
-  return folders && folders.length > 0 ? folders[0]?.uri.fsPath : undefined;
+  return vscode.workspace.workspaceFolders?.[0]?.uri.toString() ?? "none";
+}
+
+export function workspaceCwd(): string | undefined {
+  const workspaceFile = vscode.workspace.workspaceFile;
+  const workspaceFilePath =
+    workspaceFile && workspaceFile.scheme === "file" ? workspaceFile.fsPath : undefined;
+  const workspaceFolderPaths = vscode.workspace.workspaceFolders?.map((folder) => folder.uri.fsPath) ?? [];
+  const active = vscode.window.activeTextEditor;
+  const activeDocumentPath =
+    active && active.document.uri.scheme === "file" ? active.document.uri.fsPath : undefined;
+  return resolveAgentWorkspaceCwd({ workspaceFilePath, workspaceFolderPaths, activeDocumentPath });
 }

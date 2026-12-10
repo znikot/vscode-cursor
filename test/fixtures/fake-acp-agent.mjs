@@ -33,10 +33,12 @@ async function runPrompt(sessionId, promptId, prompt) {
   }
   const finished = () => cancelled || activePrompt !== promptId;
   const finish = (stopReason) => {
-    if (activePrompt === promptId) {
-      activePrompt = null;
-      send({ id: promptId, result: { stopReason } });
+    if (activePrompt !== promptId) {
+      send({ id: promptId, result: { stopReason: "cancelled" } });
+      return;
     }
+    activePrompt = null;
+    send({ id: promptId, result: { stopReason } });
   };
 
   update(sessionId, { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "Considering the request." } });
@@ -93,6 +95,7 @@ async function runPrompt(sessionId, promptId, prompt) {
     update(sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: chunk } });
     await new Promise((resolve) => setTimeout(resolve, 10));
   }
+  update(sessionId, { sessionUpdate: "usage_update", used: 12_000, size: 200_000 });
   finish("end_turn");
 }
 
@@ -124,6 +127,7 @@ const handler = {
         availableModels: [
           { modelId: "default[]", name: "Auto" },
           { modelId: "gpt-5[fast=false]", name: "gpt-5" },
+          { modelId: "gpt-5[fast=true]", name: "gpt-5 Fast" },
         ],
       },
     };
@@ -141,7 +145,14 @@ const handler = {
     return {};
   },
   "session/set_model": () => ({}),
-  "session/set_config_option": () => ({ configOptions: [] }),
+  "session/set_config_option": (params) => {
+    if (params?.configId === "fast") {
+      return {
+        configOptions: [{ id: "fast", name: "Fast", type: "boolean", currentValue: params.value === "true" }],
+      };
+    }
+    return { configOptions: [] };
+  },
   "session/cancel": (params) => {
     cancelled = true;
     const id = activePrompt;

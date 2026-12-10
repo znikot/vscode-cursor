@@ -15,20 +15,42 @@ const html = `<!DOCTYPE html><html><body>
     <header>
       <div id="title">Cursor Agent</div>
       <div class="header-actions">
+        <div id="usageWrap" class="usage-wrap hidden" tabindex="0">
+          <svg id="usageRing" class="usage-ring" viewBox="0 0 36 36">
+            <circle class="usage-ring-track" cx="18" cy="18" r="15" fill="none" stroke-width="2.5" />
+            <circle class="usage-ring-fill" cx="18" cy="18" r="15" fill="none" stroke-width="2.5" stroke-linecap="round" transform="rotate(-90 18 18)" />
+          </svg>
+          <span id="usagePct" class="usage-pct"></span>
+          <div id="usageTip" class="usage-tip hidden"></div>
+        </div>
         <button id="sessionsButton"></button><button id="newButton"></button><button id="settingsButton"></button>
       </div>
       <div id="sessionMenu" class="menu hidden"></div>
     </header>
     <div id="banner" class="banner hidden"></div>
     <main id="transcript"></main>
-    <div id="contexts" class="hidden"></div>
     <footer class="composer">
       <div class="composer-box">
-        <textarea id="input"></textarea>
+        <div id="contexts" class="composer-contexts hidden"></div>
+        <div class="composer-input-wrap">
+          <div id="commandMenu" class="mention-menu command-menu hidden"></div>
+          <div id="mentionMenu" class="mention-menu hidden"></div>
+          <textarea id="input"></textarea>
+        </div>
         <div class="composer-row">
-          <select id="mode"></select><select id="model"></select>
+          <div class="composer-picker">
+            <button type="button" class="composer-picker-btn" id="modeButton" aria-expanded="false"></button>
+            <div id="modeMenu" class="menu composer-menu hidden"></div>
+          </div>
+          <div class="composer-picker composer-picker-model">
+            <button type="button" class="composer-picker-btn" id="modelButton" aria-expanded="false"></button>
+            <div id="modelMenu" class="menu composer-menu hidden"></div>
+          </div>
           <button class="ghost hidden" id="fast"></button>
-          <button class="ghost" id="attach"></button>
+          <span class="attach-wrap">
+            <button class="ghost" id="attach"></button>
+            <div id="attachMenu" class="menu attach-menu hidden"></div>
+          </span>
           <button class="ghost hidden" id="stop"></button>
           <button class="ghost" id="send"></button>
         </div>
@@ -94,6 +116,7 @@ test("renders markdown, tool cards, permission options and contexts", async () =
       contexts: [],
       sessions: [],
       connecting: false,
+      compactChat: false,
       items: [
         { kind: "user", id: "u1", text: "hello", contexts: [{ label: "a.ts:1-2" }], at: 1 },
         { kind: "assistant", id: "a1", text: "**bold** and `code`", streaming: true, at: 2 },
@@ -127,8 +150,8 @@ test("renders markdown, tool cards, permission options and contexts", async () =
   await tick();
 
   assert.match(document.querySelector("#title")!.textContent ?? "", /Test chat/);
-  assert.equal((document.querySelector("#mode") as HTMLSelectElement).value, "agent");
-  assert.equal((document.querySelector("#model") as HTMLSelectElement).value, "default[]");
+  assert.equal(document.querySelector("#modeButton")!.getAttribute("data-value"), "agent");
+  assert.equal(document.querySelector("#modelButton")!.getAttribute("data-value"), "default[]");
 
   assert.match(transcript.textContent ?? "", /hello/);
   assert.match(transcript.textContent ?? "", /a\.ts:1-2/);
@@ -138,9 +161,14 @@ test("renders markdown, tool cards, permission options and contexts", async () =
 
   const tool = transcript.querySelector(".item-tool");
   assert.ok(tool, "tool card should render");
-  assert.match(tool!.textContent ?? "", /Edit src\/a\.ts/);
+  assert.ok(tool!.querySelector(".file-edit-card"), "edit tool renders a flat file card");
+  assert.match(tool!.textContent ?? "", /a\.ts/);
   assert.equal(tool!.querySelectorAll("[data-diff]").length, 1);
-  assert.ok(tool!.querySelectorAll("[data-path]").length >= 2, "diff and location should both link files");
+  assert.ok(tool!.querySelector(".diff-line.diff-del"), "edit preview should show removed line");
+  assert.ok(tool!.querySelector(".diff-line.diff-add"), "edit preview should show added line");
+  assert.ok(tool!.querySelector("button.file-edit-path[data-path]"), "edit filename should open the file");
+  assert.match(tool!.textContent ?? "", /Review/);
+  assert.ok(!tool!.querySelector("details.tool"), "edit with diff should not use collapsible tool shell");
 
   const permission = transcript.querySelector(".item-permission");
   assert.ok(permission, "permission card should render");
@@ -157,7 +185,7 @@ test("streams deltas into the assistant message and updates tool status", async 
   const assistant = transcript.querySelector("#transcript .item-assistant .md");
   assert.match(assistant!.textContent ?? "", /bold/);
   assert.match(assistant!.textContent ?? "", /plus/);
-  assert.equal(transcript.querySelector(".item-tool .badge")?.textContent, "failed");
+  assert.equal(transcript.querySelector(".file-edit-card .badge")?.textContent, "failed");
 });
 
 test("clicking a diff asks the host to open it", async () => {
@@ -192,10 +220,10 @@ test("contexts render as removable chips", async () => {
   assert.deepEqual(posted.at(-1), { type: "removeContext", id: "c1" });
 });
 
-test("busy state toggles the send/stop buttons", async () => {
+test("busy state shows stop but keeps send for follow-up prompts", async () => {
   host({ type: "busy", busy: true });
   assert.ok(!document.querySelector("#stop")!.classList.contains("hidden"));
-  assert.ok(document.querySelector("#send")!.classList.contains("hidden"));
+  assert.ok(!document.querySelector("#send")!.classList.contains("hidden"));
   host({ type: "busy", busy: false });
   assert.ok(document.querySelector("#stop")!.classList.contains("hidden"));
 });
@@ -253,7 +281,162 @@ test("context chip click opens the file range in the editor", async () => {
   });
 });
 
-test("tool card open-file button asks the host to reveal the file", async () => {
+test("thinking block streams expanded then collapses with duration label", async () => {
+  host({
+    type: "item.add",
+    item: {
+      kind: "thinking",
+      id: "think-1",
+      text: "Considering options.",
+      streaming: true,
+      at: Date.now() - 2_500,
+    },
+  });
+  await tick();
+  const details = transcript.querySelector<HTMLDetailsElement>("details.thinking");
+  assert.ok(details?.open, "thinking should expand while streaming");
+  assert.match(details!.querySelector(".thinking-label")!.textContent ?? "", /Thinking/);
+  assert.ok(details!.querySelector(".thinking-spinner"));
+
+  host({
+    type: "item.patch",
+    id: "think-1",
+    patch: { streaming: false, endedAt: Date.now() },
+  });
+  await tick();
+  assert.equal(details!.open, false, "finished thought should collapse");
+  assert.match(details!.querySelector(".thinking-label")!.textContent ?? "", /Thought for \d+s/);
+  assert.ok(!details!.querySelector(".thinking-spinner"));
+});
+
+test("think tool uses the lightweight thought block shell", async () => {
+  host({
+    type: "item.add",
+    item: {
+      kind: "tool",
+      id: "think-tool",
+      toolCallId: "call-think",
+      title: "Think step",
+      toolKind: "think",
+      status: "completed",
+      output: "Internal monologue.",
+      diffs: [],
+      locations: [],
+      at: Date.now() - 800,
+      completedAt: Date.now(),
+    },
+  });
+  await tick();
+  assert.ok(transcript.querySelector(".item-thought-tool details.thinking-tool"));
+  assert.ok(!transcript.querySelector(".item-thought-tool details.tool"));
+  assert.match(transcript.textContent ?? "", /Internal monologue/);
+});
+
+test("search tool collapses when complete and shows match files in summary", async () => {
+  host({
+    type: "item.add",
+    item: {
+      kind: "tool",
+      id: "t-search",
+      toolCallId: "call-search",
+      title: "Grep pattern in src",
+      toolKind: "search",
+      status: "completed",
+      input: JSON.stringify({ pattern: "foo", glob: "src/**" }),
+      output: "src/a.ts:1:foo\nsrc/b.ts:2:foo",
+      diffs: [],
+      locations: [
+        { path: "/ws/src/a.ts", line: 1 },
+        { path: "/ws/src/b.ts", line: 2 },
+      ],
+      at: 8,
+    },
+  });
+  await tick();
+  const details = transcript.querySelector<HTMLDetailsElement>("details.tool-search");
+  assert.ok(details, "search tool should render as collapsible card");
+  assert.equal(details!.open, false, "completed search should start collapsed");
+  assert.ok(details!.querySelector(".tool-summary-locations [data-path='/ws/src/a.ts']"));
+  assert.ok(!(details!.textContent ?? "").includes("src/a.ts:1:foo"), "grep output should not be inlined");
+});
+
+test("execute tool expands while running", async () => {
+  host({
+    type: "item.add",
+    item: {
+      kind: "tool",
+      id: "t-run",
+      toolCallId: "call-run",
+      title: "Run command",
+      toolKind: "execute",
+      status: "in_progress",
+      input: JSON.stringify({ command: "npm test" }),
+      diffs: [],
+      locations: [],
+      at: 9,
+    },
+  });
+  await tick();
+  const details = transcript.querySelector<HTMLDetailsElement>("details.tool-execute");
+  assert.ok(details?.open, "running execute tool should stay expanded");
+  assert.match(details!.textContent ?? "", /npm test/);
+});
+
+test("in-progress edit defers diff preview until completed", async () => {
+  host({
+    type: "item.add",
+    item: {
+      kind: "tool",
+      id: "t-edit-stream",
+      toolCallId: "call-edit-stream",
+      title: "Edit src/c.ts",
+      toolKind: "edit",
+      status: "in_progress",
+      diffs: [{ path: "/ws/src/c.ts", oldText: "const x = 1;", newText: "const x = 2;" }],
+      locations: [],
+      at: 21,
+    },
+  });
+  await tick();
+  const card = transcript.querySelector('[data-id="t-edit-stream"] .file-edit-card');
+  assert.ok(card, "streaming edit card should render");
+  assert.match(card!.textContent ?? "", /Editing…/);
+  assert.equal(card!.querySelector(".diff-line"), null, "diff lines should be deferred while streaming");
+
+  host({
+    type: "item.patch",
+    id: "t-edit-stream",
+    patch: { status: "completed" },
+  });
+  await tick();
+  const doneCard = transcript.querySelector('[data-id="t-edit-stream"] .file-edit-card');
+  assert.ok(doneCard!.querySelector(".diff-line.diff-add"), "completed edit should render diff preview");
+});
+
+test("fetch tool shows URL only, not response body", async () => {
+  host({
+    type: "item.add",
+    item: {
+      kind: "tool",
+      id: "fetch-1",
+      toolCallId: "call-fetch",
+      title: "Fetch docs",
+      toolKind: "fetch",
+      status: "completed",
+      input: JSON.stringify({ url: "https://example.com/docs" }),
+      fetchUrl: "https://example.com/docs",
+      output: "<html>secret</html>",
+      diffs: [],
+      locations: [],
+      at: 20,
+    },
+  });
+  await tick();
+  assert.ok(transcript.querySelector('.fetch-url-link[data-href="https://example.com/docs"]'));
+  assert.ok(!(transcript.textContent ?? "").includes("secret"));
+});
+
+test("read tool shows a file link only, not read content", async () => {
   host({
     type: "item.add",
     item: {
@@ -263,14 +446,19 @@ test("tool card open-file button asks the host to reveal the file", async () => 
       title: "Read src/b.ts",
       toolKind: "read",
       status: "completed",
+      output: "export const secret = 1;",
       diffs: [],
       locations: [{ path: "/ws/src/b.ts", line: 7 }],
       at: 7,
     },
   });
   await tick();
-  const button = transcript.querySelector<HTMLButtonElement>('.item-tool [data-path="/ws/src/b.ts"]');
-  assert.ok(button, "location link should exist");
+  const tool = transcript.querySelector(".item-tool-path-flat");
+  assert.ok(tool, "read tool should use flat card");
+  assert.ok(!tool!.querySelector("details.tool"), "read tool should not be a collapsible dump");
+  assert.ok(!(transcript.textContent ?? "").includes("export const secret"), "read output should not render");
+  const button = transcript.querySelector<HTMLButtonElement>('.item-tool-path-flat [data-path="/ws/src/b.ts"]');
+  assert.ok(button, "file link should exist");
   button!.click();
   assert.deepEqual(posted.at(-1), { type: "openFile", path: "/ws/src/b.ts", line: 7 });
 });
@@ -285,6 +473,7 @@ test("error state shows retry and log actions", async () => {
       contexts: [],
       sessions: [],
       connecting: false,
+      compactChat: false,
       error: "cursor-agent did not respond.",
     },
   });
@@ -303,10 +492,43 @@ test("error state shows retry and log actions", async () => {
 
   host({
     type: "state",
-    state: { ...emptySession, items: [], busy: false, contexts: [], sessions: [], connecting: false },
+    state: { ...emptySession, items: [], busy: false, contexts: [], sessions: [], connecting: false, compactChat: false },
   });
   await tick();
   assert.ok(document.querySelector("#banner")!.classList.contains("hidden"), "banner clears once connected");
+});
+
+test("shows usage ring when connected, even before usage_update arrives", async () => {
+  host({ type: "session", session: { ...emptySession } });
+  await tick();
+  const ring = document.querySelector<HTMLElement>("#usageWrap")!;
+  assert.ok(!ring.classList.contains("hidden"), "usage ring should show when connected");
+  host({ type: "session", session: { ...emptySession, usage: { used: 50_000, size: 200_000, kind: "context" } } });
+  await tick();
+  assert.equal(ring.dataset.state, "ready");
+  assert.equal(document.querySelector("#usagePct")!.textContent, "25%");
+});
+
+test("shows plan usage percent in the ring center", async () => {
+  host({ type: "session", session: { ...emptySession } });
+  await tick();
+  host({
+    type: "session",
+    session: {
+      ...emptySession,
+      usage: {
+        used: 42,
+        size: 100,
+        kind: "plan",
+        planPools: [
+          { name: "Cursor 模型", percent: 40 },
+          { name: "其他模型", percent: 42 },
+        ],
+      },
+    },
+  });
+  await tick();
+  assert.equal(document.querySelector("#usagePct")!.textContent, "42%");
 });
 
 test("fast toggle reflects the model parameter and reports changes", async () => {
@@ -331,14 +553,22 @@ test("fast toggle reflects the model parameter and reports changes", async () =>
   assert.ok(fastButton.classList.contains("hidden"), "no fast parameter means no toggle");
 });
 
-test("@ in the composer asks the host for a file and inserts the mention", async () => {
+test("@ in the composer opens an in-chat file search and inserts the mention", async () => {
   const input = document.querySelector<HTMLTextAreaElement>("#input")!;
-  input.value = "look at ";
+  const before = posted.length;
+  input.value = "look at @src";
   input.setSelectionRange(input.value.length, input.value.length);
-  input.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "@", bubbles: true }));
-  assert.deepEqual(posted.at(-1), { type: "pickFile" });
+  input.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  const search = posted.slice(before).find((message) => message.type === "searchFiles");
+  assert.ok(search, "typing @ should search workspace files");
 
-  host({ type: "insertText", text: "@src/agent.ts " });
+  host({
+    type: "replaceInputRange",
+    start: 8,
+    end: 12,
+    text: "@src/agent.ts ",
+  });
   await tick();
   assert.equal(input.value, "look at @src/agent.ts ");
 });

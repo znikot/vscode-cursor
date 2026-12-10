@@ -18,6 +18,7 @@ import {
   requireFromTest,
   waitFor,
 } from "./helpers/vscodeStub.ts";
+import { PERMISSION_GRANT_ALLOW_ID } from "../src/permissionGrants.ts";
 
 const workspaceDir = mkdtempSync(path.join(tmpdir(), "cursor-agent-acp-"));
 const promptLog = path.join(mkdtempSync(path.join(tmpdir(), "cursor-agent-log-")), "prompts.ndjson");
@@ -197,7 +198,7 @@ test("Cursor Agent chat end-to-end over ACP", async (t) => {
       session.modes.map((mode: any) => mode.id),
       ["agent", "plan", "ask"],
     );
-    assert.equal(session.models.length, 2);
+    assert.equal(session.models.length, 3);
     assert.equal(session.mode, "agent");
     assert.equal(state.contextKeys["cursorAgent.busy"], false);
   });
@@ -210,7 +211,7 @@ test("Cursor Agent chat end-to-end over ACP", async (t) => {
     assert.equal(permission.title, "Edit src/a.ts");
     assert.deepEqual(
       permission.options.map((option: any) => option.optionId),
-      ["allow-once", "reject-once"],
+      ["allow-once", "reject-once", PERMISSION_GRANT_ALLOW_ID, "cursorAgent:grant:reject"],
     );
 
     const thinking = allItems(webview).find((item) => item.kind === "thinking");
@@ -218,8 +219,10 @@ test("Cursor Agent chat end-to-end over ACP", async (t) => {
 
     const readTool = allItems(webview).find((item) => item.kind === "tool" && item.toolCallId === "t1");
     assert.equal(readTool.status, "completed");
-    assert.match(readTool.output, /export const a = 1/);
-    assert.equal(readTool.locations[0].line, 3);
+    assert.equal(readTool.toolKind, "read");
+    assert.equal(readTool.output, undefined);
+    assert.equal(readTool.locations[0]?.path, "/tmp/ws/src/a.ts");
+    assert.equal(readTool.locations[0]?.line, 3);
 
     webview.send({ type: "permission", id: permission.id, optionId: "allow-once" });
     await waitFor(
@@ -227,6 +230,7 @@ test("Cursor Agent chat end-to-end over ACP", async (t) => {
       "assistant answer",
     );
     await waitFor(() => lastMessageOfType(webview, "busy")?.busy === false, "busy to clear");
+    await waitFor(() => latestSession(webview)?.usage?.used === 12_000, "usage_update");
 
     const editTool = allItems(webview).find((item) => item.kind === "tool" && item.toolCallId === "t2");
     assert.equal(editTool.status, "completed");
@@ -250,7 +254,7 @@ test("Cursor Agent chat end-to-end over ACP", async (t) => {
     assert.ok(editTool, "edit tool call should be present");
     webview.send({ type: "openDiff", toolId: editTool.id, index: 0 });
     await waitFor(() => state.diffs.length > 0, "diff to open");
-    assert.match(state.diffs[0]!.title, /Cursor Agent/);
+    assert.match(state.diffs[0]!.title, /Agent changes|new file/);
   });
 
   await t.test("switches mode and model", async () => {
@@ -293,9 +297,10 @@ test("Cursor Agent chat end-to-end over ACP", async (t) => {
     assert.equal(contexts[0].kind, "selection");
     assert.match(contexts[0].label, /a\.ts:2-3/);
 
+    const explainPromptCount = prompts().length;
     webview.send({ type: "send", text: "explain this" });
-    await waitFor(() => prompts().length === 2, "second prompt to reach the agent");
-    const blocks = prompts()[1].prompt;
+    await waitFor(() => prompts().length > explainPromptCount, "second prompt to reach the agent");
+    const blocks = prompts().at(-1).prompt;
     assert.equal(blocks[0].type, "text");
     assert.match(blocks[0].text, /const value = 42;/);
     assert.match(blocks[0].text, /Selected typescript from src\/a\.ts:2-3/);
@@ -315,9 +320,10 @@ test("Cursor Agent chat end-to-end over ACP", async (t) => {
     const contexts = lastMessageOfType(webview, "contexts")?.contexts ?? [];
     assert.equal(contexts.at(-1).kind, "file");
 
+    const filePromptCount = prompts().length;
     webview.send({ type: "send", text: "look at b" });
-    await waitFor(() => prompts().length === 3, "third prompt");
-    const blocks = prompts()[2].prompt;
+    await waitFor(() => prompts().length > filePromptCount, "third prompt");
+    const blocks = prompts().at(-1).prompt;
     assert.equal(blocks[0].type, "resource_link");
     assert.match(blocks[0].uri, /src\/b\.ts$/);
 
@@ -325,6 +331,24 @@ test("Cursor Agent chat end-to-end over ACP", async (t) => {
     const permission = pendingPermission(webview);
     webview.send({ type: "permission", id: permission.id, optionId: "reject-once" });
     await waitFor(() => lastMessageOfType(webview, "busy")?.busy === false, "third run to finish");
+  });
+
+  await t.test("sends a follow-up while the agent is busy", async () => {
+    await waitFor(() => lastMessageOfType(webview, "busy")?.busy === false, "idle before follow-up test");
+    const countBefore = prompts().length;
+    webview.send({ type: "send", text: "first prompt for interrupt" });
+    await waitFor(() => lastMessageOfType(webview, "busy")?.busy === true, "first run to start");
+    webview.send({ type: "send", text: "follow-up interrupt" });
+    await waitFor(() => prompts().length >= countBefore + 2, "follow-up prompt to reach the agent");
+    const latest = prompts().at(-1);
+    assert.equal(latest.prompt.at(-1).text, "follow-up interrupt");
+    await waitFor(() => Boolean(pendingPermission(webview)), "follow-up permission request");
+    const permission = pendingPermission(webview);
+    webview.send({ type: "permission", id: permission.id, optionId: "reject-once" });
+    await waitFor(() => lastMessageOfType(webview, "busy")?.busy === false, "follow-up run to finish");
+    assert.ok(!allItems(webview).some((item) => item.kind === "notice" && /still responding/i.test(item.text)));
+    assert.ok(!allItems(webview).some((item) => item.kind === "notice" && item.text === "Response stopped."));
+    assert.ok(allItems(webview).some((item) => item.kind === "user" && item.text === "follow-up interrupt"));
   });
 
   await t.test("cancels a running turn", async () => {
@@ -338,10 +362,35 @@ test("Cursor Agent chat end-to-end over ACP", async (t) => {
 
   await t.test("starts a new session and clears the transcript", async () => {
     webview.send({ type: "newSession" });
-    await waitFor(() => latestSession(webview)?.sessionId === "session-2", "new session id");
+    await waitFor(() => latestSession(webview)?.title === "New chat", "new session title");
     assert.equal(allItems(webview).length, 0);
-    assert.equal(latestSession(webview).title, "New chat");
     assert.equal(state.workspaceState.size > 0, true);
+  });
+
+  await t.test("persists Always allow across sessions", async () => {
+    await waitFor(() => lastMessageOfType(webview, "busy")?.busy === false, "idle before grant test");
+    webview.send({ type: "send", text: "first grant persistence" });
+    await waitFor(() => Boolean(pendingPermission(webview)), "permission prompt");
+    const permission = pendingPermission(webview);
+    assert.ok(
+      permission.options.some((option: { optionId: string }) => option.optionId === PERMISSION_GRANT_ALLOW_ID),
+      "permission card should offer global Always allow",
+    );
+    webview.send({ type: "permission", id: permission.id, optionId: PERMISSION_GRANT_ALLOW_ID });
+    await waitFor(() => lastMessageOfType(webview, "busy")?.busy === false, "first turn after grant");
+
+    const sessionBefore = latestSession(webview)?.sessionId;
+    webview.send({ type: "newSession" });
+    await waitFor(
+      () => latestSession(webview)?.sessionId && latestSession(webview)?.sessionId !== sessionBefore,
+      "new session for grant replay",
+    );
+    const promptCount = prompts().length;
+    webview.send({ type: "send", text: "second after global grant" });
+    await waitFor(() => prompts().length > promptCount, "prompt after global grant");
+    assert.equal(pendingPermission(webview), undefined, "saved grant should skip another permission card");
+    await waitFor(() => lastMessageOfType(webview, "busy")?.busy === false, "second session turn completes");
+    extension.getChatControllerForTests().resetSavedPermissionGrants();
   });
 
   await t.test("shuts down cleanly", async () => {

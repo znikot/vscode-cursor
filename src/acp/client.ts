@@ -38,6 +38,9 @@ export interface AcpClientOptions {
 
 type PermissionHandler = (request: RequestPermissionRequest) => Promise<RequestPermissionResponse>;
 
+/** First `session/new` in a large workspace can take several minutes while Cursor indexes. */
+export const SESSION_NEW_TIMEOUT_MS = 300_000;
+
 /**
  * ACP client that owns one `cursor-agent acp` process. Implements the
  * client-side half of the protocol: file system, terminals and permissions.
@@ -152,6 +155,10 @@ export class AcpClient {
     return this.recentOutput.join("\n").trim();
   }
 
+  get connectionClosed(): boolean {
+    return this.connection.isClosed;
+  }
+
   onSessionUpdate(listener: (envelope: SessionUpdateEnvelope) => void): void {
     this.updateListeners.push(listener);
   }
@@ -172,6 +179,7 @@ export class AcpClient {
         clientCapabilities: {
           fs: { readTextFile: true, writeTextFile: true },
           terminal: true,
+          _meta: { parameterizedModelPicker: true },
         },
         clientInfo: this.options.clientInfo,
       },
@@ -188,8 +196,7 @@ export class AcpClient {
     return this.connection.request<NewSessionResponse>(
       "session/new",
       { cwd, mcpServers: [] },
-      // Cursor may index the workspace before answering; stay patient but bounded.
-      { timeoutMs: 120_000 },
+      { timeoutMs: SESSION_NEW_TIMEOUT_MS },
     );
   }
 
@@ -226,7 +233,7 @@ export class AcpClient {
     await this.connection.request("session/set_model", { sessionId, modelId }, { timeoutMs: 10_000 });
   }
 
-  async setConfigOption(sessionId: string, configId: string, value: string): Promise<SessionConfigOption[]> {
+  async setConfigOption(sessionId: string, configId: string, value: string | boolean): Promise<SessionConfigOption[]> {
     const response = await this.connection.request<{ configOptions?: SessionConfigOption[] }>(
       "session/set_config_option",
       { sessionId, configId, value },
@@ -237,6 +244,14 @@ export class AcpClient {
 
   async authenticate(methodId: string): Promise<void> {
     await this.connection.request("authenticate", { methodId }, { timeoutMs: 120_000 });
+  }
+
+  revealTerminalOutput(terminalId: string): { output: string; truncated: boolean } | undefined {
+    if (!this.terminals.has(terminalId)) {
+      return undefined;
+    }
+    const limit = this.options.terminalOutputLimit ?? 512 * 1024;
+    return this.terminals.output(terminalId, limit);
   }
 
   dispose(): void {
@@ -340,6 +355,10 @@ class TerminalManager {
 
     this.terminals.set(id, entry);
     return id;
+  }
+
+  has(id: string): boolean {
+    return this.terminals.has(id);
   }
 
   output(

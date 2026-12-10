@@ -1,6 +1,7 @@
 import * as vscode from "vscode";
 import type { HostMessage, WebviewMessage } from "../chat/protocol.ts";
 import type { ChatController } from "../chat/controller.ts";
+import { fileIconThemeStyle, iconThemeResourceRoots } from "../fileIcons.ts";
 
 function nonce(): string {
   const chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
@@ -15,6 +16,7 @@ export function renderChatHtml(webview: vscode.Webview, extensionUri: vscode.Uri
   const scriptUri = webview.asWebviewUri(vscode.Uri.joinPath(extensionUri, "dist", "webview.js"));
   const styleUri = webview.asWebviewUri(vscode.Uri.joinPath(extensionUri, "dist", "webview.css"));
   const fontUri = webview.asWebviewUri(vscode.Uri.joinPath(extensionUri, "dist", "codicon.ttf"));
+  const iconThemeCss = fileIconThemeStyle((uri) => webview.asWebviewUri(uri).toString());
   const cspNonce = nonce();
   return `<!DOCTYPE html>
 <html lang="en">
@@ -29,6 +31,7 @@ export function renderChatHtml(webview: vscode.Webview, extensionUri: vscode.Uri
       font-display: block;
       src: url("${fontUri}") format("truetype");
     }
+    ${iconThemeCss}
   </style>
   <title>Cursor Agent</title>
 </head>
@@ -37,6 +40,14 @@ export function renderChatHtml(webview: vscode.Webview, extensionUri: vscode.Uri
     <header>
       <div id="title">Cursor Agent</div>
       <div class="header-actions">
+        <div id="usageWrap" class="usage-wrap hidden" tabindex="0" aria-label="Usage">
+          <svg id="usageRing" class="usage-ring" viewBox="0 0 36 36" aria-hidden="true">
+            <circle class="usage-ring-track" cx="18" cy="18" r="15" fill="none" stroke-width="2.5" />
+            <circle class="usage-ring-fill" cx="18" cy="18" r="15" fill="none" stroke-width="2.5" stroke-linecap="round" transform="rotate(-90 18 18)" />
+          </svg>
+          <span id="usagePct" class="usage-pct" aria-hidden="true"></span>
+          <div id="usageTip" class="usage-tip hidden" role="tooltip"></div>
+        </div>
         <button class="ghost" id="sessionsButton" title="Sessions" aria-label="Sessions"><span class="codicon codicon-history"></span></button>
         <button class="ghost" id="newButton" title="New Session" aria-label="New Session"><span class="codicon codicon-add"></span></button>
         <button class="ghost" id="settingsButton" title="Settings" aria-label="Settings"><span class="codicon codicon-gear"></span></button>
@@ -45,15 +56,28 @@ export function renderChatHtml(webview: vscode.Webview, extensionUri: vscode.Uri
     </header>
     <div id="banner" class="banner hidden"></div>
     <main id="transcript" role="log" aria-live="polite"></main>
-    <div id="contexts" class="hidden"></div>
     <footer class="composer">
       <div class="composer-box">
-        <textarea id="input" rows="1" placeholder="Ask Cursor… (Enter to send, Shift+Enter for a new line)" aria-label="Message"></textarea>
+        <div id="contexts" class="composer-contexts hidden" aria-label="Attachments"></div>
+        <div class="composer-input-wrap">
+          <div id="commandMenu" class="mention-menu command-menu hidden" role="listbox" aria-label="Slash commands"></div>
+          <div id="mentionMenu" class="mention-menu hidden" role="listbox" aria-label="File mentions"></div>
+          <textarea id="input" rows="1" placeholder="Ask Cursor… (/commands, @files — Enter to send, Shift+Enter for a new line)" aria-label="Message"></textarea>
+        </div>
         <div class="composer-row">
-          <select id="mode" aria-label="Mode" title="Mode"></select>
-          <select id="model" aria-label="Model" title="Model"></select>
+          <div class="composer-picker">
+            <button type="button" class="composer-picker-btn" id="modeButton" aria-label="Mode" aria-haspopup="listbox" aria-expanded="false" title="Mode"></button>
+            <div id="modeMenu" class="menu composer-menu hidden" role="listbox" aria-label="Mode"></div>
+          </div>
+          <div class="composer-picker composer-picker-model">
+            <button type="button" class="composer-picker-btn" id="modelButton" aria-label="Model" aria-haspopup="listbox" aria-expanded="false" title="Model"></button>
+            <div id="modelMenu" class="menu composer-menu hidden" role="listbox" aria-label="Model"></div>
+          </div>
           <button class="ghost hidden toggle" id="fast" title="Fast mode" aria-label="Fast mode">Fast</button>
-          <button class="ghost" id="attach" title="Attach context" aria-label="Attach context"><span class="codicon codicon-attach"></span></button>
+          <span class="attach-wrap">
+            <button class="ghost" id="attach" title="Attach context" aria-label="Attach context"><span class="codicon codicon-attach"></span></button>
+            <div id="attachMenu" class="menu attach-menu hidden" role="menu" aria-label="Attach context"></div>
+          </span>
           <button class="ghost hidden" id="stop" title="Stop" aria-label="Stop"><span class="codicon codicon-debug-stop"></span></button>
           <button class="ghost" id="send" title="Send" aria-label="Send"><span class="codicon codicon-send"></span></button>
         </div>
@@ -65,10 +89,28 @@ export function renderChatHtml(webview: vscode.Webview, extensionUri: vscode.Uri
 </html>`;
 }
 
+function chatResourceRoots(extensionUri: vscode.Uri, webview: vscode.Webview): vscode.Uri[] {
+  const roots = [
+    vscode.Uri.joinPath(extensionUri, "dist"),
+    vscode.Uri.joinPath(extensionUri, "media"),
+    ...iconThemeResourceRoots((uri) => webview.asWebviewUri(uri).toString()),
+  ];
+  const seen = new Set<string>();
+  return roots.filter((uri) => {
+    const key = uri.toString();
+    if (seen.has(key)) {
+      return false;
+    }
+    seen.add(key);
+    return true;
+  });
+}
+
 function wire(
   webview: vscode.Webview,
   controller: ChatController,
 ): { dispose(): void } {
+  controller.setWebviewUriMapper((uri) => webview.asWebviewUri(uri).toString());
   const subscription = controller.addSink((message: HostMessage) => {
     return webview.postMessage(message);
   });
@@ -98,7 +140,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
   resolveWebviewView(view: vscode.WebviewView): void {
     view.webview.options = {
       enableScripts: true,
-      localResourceRoots: [vscode.Uri.joinPath(this.extensionUri, "dist"), vscode.Uri.joinPath(this.extensionUri, "media")],
+      localResourceRoots: chatResourceRoots(this.extensionUri, view.webview),
     };
     view.webview.html = renderChatHtml(view.webview, this.extensionUri);
     const wiring = wire(view.webview, this.controller);
@@ -137,6 +179,10 @@ export class ChatPanelManager implements vscode.Disposable {
         ],
       },
     );
+    panel.webview.options = {
+      ...panel.webview.options,
+      localResourceRoots: chatResourceRoots(this.extensionUri, panel.webview),
+    };
     this.panel = panel;
     panel.webview.html = renderChatHtml(panel.webview, this.extensionUri);
     this.wiring = wire(panel.webview, this.controller);

@@ -196,6 +196,7 @@ export function createVscodeStub(state: StubState): any {
       get: (key: string, fallback: unknown) => (key in state.settings ? state.settings[key] : fallback),
     }),
     onDidChangeConfiguration: eventShim,
+    onDidChangeWorkspaceFolders: eventShim,
     workspaceState: {
       get: (key: string) => state.workspaceState.get(key),
       update: async (key: string, value: unknown) => {

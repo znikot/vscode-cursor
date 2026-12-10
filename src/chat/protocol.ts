@@ -9,8 +9,36 @@ export interface SessionSummary {
   model: string;
   models: { modelId: string; name: string }[];
   connected: boolean;
-  /** Whether the current model exposes a `fast` parameter (Cursor's Fast toggle). */
+  /** Whether the current model exposes a Fast toggle. */
+  fastSupported?: boolean;
+  /** Whether Fast mode is on (only when `fastSupported`). */
   fast?: boolean;
+  /** Whether the connected agent accepts image blocks in prompts. */
+  promptImages?: boolean;
+  /** Slash commands advertised by the agent (`/name` in the composer). */
+  slashCommands?: SlashCommand[];
+  /** Context window (ACP) or plan quota (cursor.com); see `SessionUsage.kind`. */
+  usage?: SessionUsage;
+}
+
+export interface SlashCommand {
+  name: string;
+  description: string;
+}
+
+export interface FileIconView {
+  url?: string;
+  glyph?: { fontFamily: string; character: string; color?: string };
+}
+
+export interface SessionUsage {
+  used: number;
+  size: number;
+  /** Context window from ACP, or plan quota from cursor.com (Orca-style). */
+  kind?: "context" | "plan";
+  planPools?: { name: string; percent: number }[];
+  planUnlimited?: boolean;
+  cost?: { amount: number; currency: string };
 }
 
 export interface SessionEntry {
@@ -28,6 +56,7 @@ export interface ViewState {
   /** True while the ACP process is starting up. */
   connecting: boolean;
   error?: string;
+  compactChat: boolean;
 }
 
 export type HostMessage =
@@ -36,13 +65,31 @@ export type HostMessage =
   | { type: "item.add"; item: ChatItem }
   | { type: "item.patch"; id: string; patch: Partial<ChatItem> }
   | { type: "item.delta"; id: string; text: string }
+  | { type: "item.remove"; id: string }
   | { type: "busy"; busy: boolean }
   | { type: "contexts"; contexts: ContextChip[] }
   | { type: "sessions"; sessions: SessionEntry[] }
   | { type: "notice"; level: "info" | "warn" | "error"; text: string }
   | { type: "error"; text: string }
   | { type: "cleared" }
-  | { type: "insertText"; text: string };
+  | { type: "insertText"; text: string }
+  | { type: "replaceInputRange"; start: number; end: number; text: string }
+  | { type: "fileSearchResults"; requestId: number; files: FileSearchEntry[] }
+  | {
+      type: "fileBrowseResults";
+      requestId: number;
+      directory: string;
+      parentDirectory: string | null;
+      files: FileSearchEntry[];
+    };
+
+export interface FileSearchEntry {
+  path: string;
+  label: string;
+  description: string;
+  isDirectory?: boolean;
+  icon?: FileIconView;
+}
 
 export type WebviewMessage =
   | { type: "ready" }
@@ -55,10 +102,16 @@ export type WebviewMessage =
   | { type: "setModel"; modelId: string }
   | { type: "setFast"; enabled: boolean }
   | { type: "pickFile" }
+  | { type: "searchFiles"; query: string; requestId: number }
+  | { type: "browseFiles"; directory: string; requestId: number }
+  | { type: "selectMention"; path: string; start: number; end: number }
+  | { type: "attachKind"; kind: "selection" | "file" | "diagnostics" | "image" }
+  | { type: "attachImage"; mimeType: string; data: string }
   | { type: "permission"; id: string; optionId: string }
   | { type: "openDiff"; toolId: string; index: number }
   | { type: "openFile"; path: string; line?: number; endLine?: number }
   | { type: "openLink"; href: string }
+  | { type: "openTerminalOutput"; terminalId: string }
   | { type: "removeContext"; id: string }
   | { type: "attach" }
   | { type: "retry" }

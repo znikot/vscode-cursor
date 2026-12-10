@@ -234,8 +234,18 @@ export type RequestPermissionResponse =
   | { outcome: { outcome: "cancelled" } }
   | { outcome: { outcome: "selected"; optionId: string } };
 
+export interface PromptUsage {
+  used?: number;
+  size?: number;
+  inputTokens?: number;
+  outputTokens?: number;
+  cacheReadTokens?: number;
+  cacheWriteTokens?: number;
+}
+
 export interface PromptResponse {
   stopReason: "end_turn" | "max_tokens" | "max_turn_requests" | "refusal" | "cancelled";
+  usage?: PromptUsage;
 }
 
 /* --------------------------------- fs ------------------------------------ */

@@ -1,8 +1,8 @@
 import * as vscode from "vscode";
 import * as path from "node:path";
 import { existsSync } from "node:fs";
-import { AcpClient } from "../acp/client.ts";
-import { RequestCancelledError } from "../acp/jsonrpc.ts";
+import { AcpClient, SESSION_NEW_TIMEOUT_MS } from "../acp/client.ts";
+import { RequestCancelledError, RpcError } from "../acp/jsonrpc.ts";
 import type {
   ContentBlock,
   PlanEntry,
@@ -14,7 +14,8 @@ import type {
   ToolCall,
   ToolCallUpdate,
 } from "../acp/protocol.ts";
-import { getConfig, workspaceCwd } from "../config.ts";
+import { getConfig, workspaceCwd, workspaceSessionKey } from "../config.ts";
+import { normalizeBrowseDirectory, pathRelativeToWorkspaceRoot, resolveAgentFilePath } from "../workspaceRoot.ts";
 import {
   applyToolPatch,
   nextItemId,
@@ -29,12 +30,49 @@ import {
   type ToolDiff,
   type UserItem,
 } from "./items.ts";
-import type { HostMessage, SessionEntry, SessionSummary, ViewState, WebviewMessage } from "./protocol.ts";
+import type {
+  FileSearchEntry,
+  HostMessage,
+  SessionEntry,
+  SessionSummary,
+  SessionUsage,
+  ViewState,
+  WebviewMessage,
+} from "./protocol.ts";
+import {
+  fastToggleSupported,
+  nonFastVariantAdvertised,
+  resolveAdvertisedFastModel,
+  withFastParam,
+} from "./modelId.ts";
 import { chipToPromptSection, diagnosticsChip, fileChip, selectionChip } from "./context.ts";
+import { stripCursorHarnessMarkup } from "./transcriptSanitize.ts";
+import { fetchCursorPlanUsage, readCursorSessionToken } from "../cursor/planUsage.ts";
+import {
+  inlineRetriableTransportError,
+  isRetriableAgentTransportError,
+  retriableAgentTransportHint,
+} from "../cursor/retriableError.ts";
+import { resolveFileIconView } from "../fileIcons.ts";
+import {
+  PERMISSION_GRANTS_STORAGE_KEY,
+  agentOptionIdForGrant,
+  augmentPermissionOptions,
+  grantDecisionForChoice,
+  permissionGrantKey,
+  pickAllowOption,
+  pickRejectOption,
+  type PermissionGrantDecision,
+  type PermissionGrantsStore,
+} from "../permissionGrants.ts";
 
 type Sink = (message: HostMessage) => void | PromiseLike<boolean>;
 
 const READ_ONLY_KINDS = new Set(["read", "search", "fetch", "think"]);
+
+/** ACP mode does not retry transport errors; the extension retries before surfacing them. */
+const AGENT_TRANSPORT_RETRY_ATTEMPTS = 3;
+const AGENT_TRANSPORT_RETRY_DELAY_MS = 1500;
 
 /**
  * Owns the ACP connection, the current session and the transcript, and is the
@@ -51,6 +89,13 @@ export class ChatController implements vscode.Disposable {
   private models: SessionSummary["models"] = [];
   /** Undefined when the current model has no `fast` parameter. */
   private fast: boolean | undefined;
+  private configOptions: SessionConfigOption[] = [];
+  private promptImages = false;
+  private usage: SessionUsage | undefined;
+  private planUsage: SessionUsage | undefined;
+  private planUsageRefresh: ReturnType<typeof setInterval> | undefined;
+  private planUsageInFlight = false;
+  private workspaceFileCache: { fetchedAt: number; paths: vscode.Uri[] } | undefined;
   private items: ChatItem[] = [];
   private readonly itemById = new Map<string, ChatItem>();
   private readonly toolByCallId = new Map<string, string>();
@@ -60,33 +105,69 @@ export class ChatController implements vscode.Disposable {
   private connecting = false;
   private error: string | undefined;
   private activeAssistantId: string | undefined;
+  /** Unsanitized stream buffer per transcript item (harness blocks stripped for display). */
+  private readonly streamRawText = new Map<string, string>();
+  /** Coalesced outbound `item.delta` chunks to reduce extension<->webview IPC churn. */
+  private readonly pendingDeltas = new Map<string, string>();
+  private deltaFlushTimer: ReturnType<typeof setTimeout> | undefined;
   private activeThinkingId: string | undefined;
   private activeUserId: string | undefined;
+  private pendingUserRaw: string | undefined;
   private readonly pendingPermissions = new Map<string, (optionId: string | null) => void>();
   /** True between `session/cancel` and the end of that turn. */
   private cancelling = false;
   private readonly sinks = new Set<Sink>();
   private cancellation: vscode.CancellationTokenSource | undefined;
+  /** Bumped on each `send`; stale prompt completions must not clear `busy` or show stop notices. */
+  private sendGeneration = 0;
   private availableCommands: { name: string; description: string }[] = [];
+  private webviewUriMapper: ((uri: vscode.Uri) => string) | undefined;
   private disposed = false;
 
   private readonly context: vscode.ExtensionContext;
   private readonly log: vscode.LogOutputChannel;
+  private readonly shellOutputChannel: vscode.OutputChannel;
+  private compactionSummaryPending = false;
+  private readonly permissionGrants = new Map<string, PermissionGrantDecision>();
 
   constructor(context: vscode.ExtensionContext, log: vscode.LogOutputChannel) {
     this.context = context;
+    this.loadPermissionGrants();
     this.log = log;
+    this.shellOutputChannel = vscode.window.createOutputChannel("Cursor Agent — Shell");
+    this.planUsageRefresh = setInterval(() => void this.refreshPlanUsage(), 5 * 60_000);
+    void this.refreshPlanUsage();
   }
 
   /* ------------------------------ views --------------------------------- */
 
+  /** Map extension resources to webview URLs (for file icon themes). */
+  setWebviewUriMapper(mapper: (uri: vscode.Uri) => string): void {
+    this.webviewUriMapper = mapper;
+  }
+
   addSink(sink: Sink): vscode.Disposable {
     this.sinks.add(sink);
     sink({ type: "state", state: this.getState() });
-    if (getConfig().autoConnect && !this.client && !this.connecting) {
-      void this.ensureReady();
-    }
+    this.warmConnectionIfNeeded();
     return { dispose: () => this.sinks.delete(sink) };
+  }
+
+  /**
+   * Start `cursor-agent acp` as soon as the workspace is open (not only when the
+   * chat webview mounts) so a slow first `session/new` overlaps with other work.
+   */
+  warmConnectionIfNeeded(): void {
+    if (this.disposed || !getConfig().autoConnect) {
+      return;
+    }
+    if (!workspaceCwd()) {
+      return;
+    }
+    if (this.client && this.sessionId) {
+      return;
+    }
+    void this.ensureReady();
   }
 
   getState(): ViewState {
@@ -97,8 +178,13 @@ export class ChatController implements vscode.Disposable {
       contexts: this.contexts,
       sessions: this.sessions,
       connecting: this.connecting,
+      compactChat: getConfig().compactChat,
       ...(this.error ? { error: this.error } : {}),
     };
+  }
+
+  pushViewState(): void {
+    this.post({ type: "state", state: this.getState() });
   }
 
   private sessionSummary(): SessionSummary {
@@ -110,11 +196,74 @@ export class ChatController implements vscode.Disposable {
       model: this.model,
       models: this.models,
       connected: Boolean(this.client && this.sessionId),
-      ...(this.fast === undefined ? {} : { fast: this.fast }),
+      ...(this.fastSupported() ? { fastSupported: true, fast: this.fast ?? false } : {}),
+      ...(this.promptImages ? { promptImages: true } : {}),
+      ...(this.availableCommands.length > 0 ? { slashCommands: [...this.availableCommands] } : {}),
+      ...(this.displayUsage() ? { usage: this.displayUsage() } : {}),
     };
   }
 
+  private displayUsage(): SessionUsage | undefined {
+    if (this.usage) {
+      return this.usage;
+    }
+    return this.planUsage;
+  }
+
+  private async refreshPlanUsage(): Promise<void> {
+    if (this.planUsageInFlight || this.disposed) {
+      return;
+    }
+    this.planUsageInFlight = true;
+    try {
+      const result = await fetchCursorPlanUsage();
+      if (this.disposed) {
+        return;
+      }
+      if (result.status === "ok") {
+        const next = result.usage;
+        if (
+          !this.planUsage ||
+          this.planUsage.used !== next.used ||
+          this.planUsage.kind !== next.kind ||
+          JSON.stringify(this.planUsage.planPools) !== JSON.stringify(next.planPools)
+        ) {
+          this.planUsage = next;
+          this.patchSession();
+        }
+      } else if (result.status === "missing" && this.planUsage) {
+        this.planUsage = undefined;
+        this.patchSession();
+      } else if (result.status === "error") {
+        this.log.debug(`plan usage: ${result.message}`);
+      }
+    } catch (error) {
+      this.log.debug(`plan usage fetch failed: ${errorMessage(error)}`);
+    } finally {
+      this.planUsageInFlight = false;
+    }
+  }
+
+  private fastSupported(): boolean {
+    return fastToggleSupported(this.model, this.models, this.hasFastConfigOption());
+  }
+
+  /** Product default: prefer standard (non-Fast) when the agent session starts on Fast. */
+  private async ensureDefaultFastOff(): Promise<void> {
+    if (this.fast !== true) {
+      return;
+    }
+    await this.setFast(false);
+  }
+
   private post(message: HostMessage): void {
+    if (message.type !== "item.delta" && this.pendingDeltas.size > 0) {
+      this.flushPendingDeltas();
+    }
+    this.postImmediate(message);
+  }
+
+  private postImmediate(message: HostMessage): void {
     for (const sink of this.sinks) {
       try {
         const result = sink(message) as unknown;
@@ -127,6 +276,42 @@ export class ChatController implements vscode.Disposable {
         this.log.warn(`chat sink failed: ${String(error)}`);
       }
     }
+  }
+
+  private queueDelta(id: string, text: string): void {
+    if (!text) {
+      return;
+    }
+    this.pendingDeltas.set(id, (this.pendingDeltas.get(id) ?? "") + text);
+    if (!this.deltaFlushTimer) {
+      this.deltaFlushTimer = setTimeout(() => {
+        this.deltaFlushTimer = undefined;
+        this.flushPendingDeltas();
+      }, 16);
+    }
+  }
+
+  private flushPendingDeltas(): void {
+    if (this.deltaFlushTimer) {
+      clearTimeout(this.deltaFlushTimer);
+      this.deltaFlushTimer = undefined;
+    }
+    if (this.pendingDeltas.size === 0) {
+      return;
+    }
+    const batch = [...this.pendingDeltas.entries()];
+    this.pendingDeltas.clear();
+    for (const [id, text] of batch) {
+      this.postImmediate({ type: "item.delta", id, text });
+    }
+  }
+
+  private clearPendingDeltas(): void {
+    if (this.deltaFlushTimer) {
+      clearTimeout(this.deltaFlushTimer);
+      this.deltaFlushTimer = undefined;
+    }
+    this.pendingDeltas.clear();
   }
 
   private postState(): void {
@@ -145,8 +330,7 @@ export class ChatController implements vscode.Disposable {
   /* ---------------------------- connection ------------------------------ */
 
   private get sessionKey(): string {
-    const folder = vscode.workspace.workspaceFolders?.[0]?.uri.toString() ?? "none";
-    return `cursorAgent.lastSession:${folder}`;
+    return `cursorAgent.lastSession:${workspaceSessionKey()}`;
   }
 
   private lastSessionId(): string | undefined {
@@ -189,31 +373,86 @@ export class ChatController implements vscode.Disposable {
       if (!this.connecting) {
         return;
       }
-      this.log.error("cursor-agent did not respond within 180s; giving up on this attempt");
+      this.log.error("cursor-agent did not respond within the connect deadline; giving up on this attempt");
       this.disposeClient();
       this.connecting = false;
       this.fail(
         "cursor-agent did not respond. Run `cursor-agent login` if you are not signed in, then retry. See Output → Cursor Agent.",
       );
       this.postState();
-    }, 180_000);
+    }, SESSION_NEW_TIMEOUT_MS + 90_000);
 
     this.connectPromise = this.connect().finally(() => {
       clearTimeout(slowTimer);
       clearTimeout(giveUpTimer);
       this.connecting = false;
       this.connectPromise = undefined;
+      void this.refreshPlanUsage();
       this.postState();
     });
     return this.connectPromise;
   }
 
   private async connect(): Promise<boolean> {
-    const config = getConfig();
     const cwd = workspaceCwd();
     if (!cwd) {
       this.fail("Open a folder before using the agent.");
       return false;
+    }
+
+    let lastMessage = "";
+    let lastDiagnostics = "";
+    let trustBlocked = false;
+
+    for (let attempt = 1; attempt <= AGENT_TRANSPORT_RETRY_ATTEMPTS; attempt++) {
+      if (attempt > 1) {
+        this.disposeClient();
+        this.post({
+          type: "notice",
+          level: "info",
+          text: `Connection issue — retrying (${attempt}/${AGENT_TRANSPORT_RETRY_ATTEMPTS})…`,
+        });
+        await delayMs(AGENT_TRANSPORT_RETRY_DELAY_MS * attempt);
+      }
+
+      const result = await this.connectOnce();
+      if (result.ok) {
+        this.error = undefined;
+        return true;
+      }
+      lastMessage = result.message;
+      lastDiagnostics = result.diagnostics;
+      trustBlocked = result.trustBlocked;
+      this.log.error(`agent startup failed (attempt ${attempt}): ${lastMessage}`);
+      this.disposeClient();
+
+      if (trustBlocked || attempt === AGENT_TRANSPORT_RETRY_ATTEMPTS) {
+        break;
+      }
+      if (!this.isTransportFailure(lastMessage, lastDiagnostics)) {
+        break;
+      }
+      this.log.warn(`transport error during connect; will retry: ${lastMessage}`);
+    }
+
+    if (trustBlocked) {
+      this.fail(
+        'cursor-agent is waiting for workspace trust. Open a terminal and run `cursor-agent` once to trust this folder, or enable "cursorAgent.trustWorkspace" and retry.',
+      );
+    } else {
+      const hint = await this.connectFailureHint(lastMessage, lastDiagnostics);
+      this.fail(`Could not start the agent: ${lastMessage}.${hint}`);
+    }
+    return false;
+  }
+
+  private async connectOnce(): Promise<
+    { ok: true } | { ok: false; message: string; diagnostics: string; trustBlocked: boolean }
+  > {
+    const config = getConfig();
+    const cwd = workspaceCwd();
+    if (!cwd) {
+      return { ok: false, message: "Open a folder before using the agent.", diagnostics: "", trustBlocked: false };
     }
 
     const args = config.trustWorkspace ? [...config.acpArgs, "--trust"] : [...config.acpArgs];
@@ -225,8 +464,6 @@ export class ChatController implements vscode.Disposable {
       clientInfo: { name: "vscode-cursor-agent", version: extensionVersion(this.context) },
       log: (level, message) => this.log[level](`[acp] ${message}`),
       onDiagnostic: (line) => {
-        // The CLI blocks on its workspace-trust prompt when stdin is a pipe.
-        // Fail fast instead of waiting for the initialize timeout.
         if (!config.trustWorkspace && /trust/i.test(line)) {
           this.log.warn(`cursor-agent is waiting for workspace trust: ${line}`);
           this.client?.dispose();
@@ -240,7 +477,8 @@ export class ChatController implements vscode.Disposable {
 
     try {
       this.post({ type: "notice", level: "info", text: "Starting cursor-agent…" });
-      await client.initialize();
+      const init = await client.initialize();
+      this.promptImages = Boolean(init.agentCapabilities?.promptCapabilities?.image);
       this.post({ type: "notice", level: "info", text: "Opening a Cursor Agent session…" });
       const restore = config.restoreLastSession ? this.lastSessionId() : undefined;
       if (restore) {
@@ -255,29 +493,16 @@ export class ChatController implements vscode.Disposable {
       } else {
         await this.createSession();
       }
-      this.error = undefined;
-      return true;
+      return { ok: true };
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      this.log.error(`agent startup failed: ${message}`);
-      const authMethods = this.client?.initializeResult?.authMethods ?? [];
+      const message = errorMessage(error);
       const diagnostics = this.client?.diagnostics ?? "";
-      const trustBlocked = /trust/i.test(diagnostics);
-      this.disposeClient();
-      if (trustBlocked) {
-        this.fail(
-          'cursor-agent is waiting for workspace trust. Open a terminal and run `cursor-agent` once to trust this folder, or enable "cursorAgent.trustWorkspace" and retry.',
-        );
-      } else {
-        const hint = diagnostics
-          ? ` cursor-agent said: ${diagnostics}`
-          : authMethods.length > 0
-            ? " You may need to sign in: run `cursor-agent login`."
-            : "";
-        this.fail(`Could not start the agent: ${message}.${hint}`);
-      }
-      return false;
+      return { ok: false, message, diagnostics, trustBlocked: /trust/i.test(diagnostics) };
     }
+  }
+
+  private isTransportFailure(message: string, diagnostics: string): boolean {
+    return isRetriableAgentTransportError(message) || isRetriableAgentTransportError(diagnostics);
   }
 
   private handleAgentExit(): void {
@@ -314,6 +539,31 @@ export class ChatController implements vscode.Disposable {
     this.postState();
   }
 
+  private async connectFailureHint(message: string, diagnostics: string): Promise<string> {
+    if (this.isTransportFailure(message, diagnostics)) {
+      const detail = diagnostics || message;
+      return ` ${detail}${retriableAgentTransportHint()}`;
+    }
+    if (diagnostics) {
+      return ` cursor-agent said: ${diagnostics}`;
+    }
+    if (message.includes("session/new")) {
+      return (
+        " First session in this workspace can take several minutes while Cursor indexes it;" +
+        " keep waiting or check Output → Cursor Agent." +
+        " If startup never finishes, run `cursor-agent login`."
+      );
+    }
+    const token = await readCursorSessionToken();
+    if (!token) {
+      return " You may need to sign in: run `cursor-agent login`.";
+    }
+    if (token.expiresAtMs !== null && token.expiresAtMs <= Date.now()) {
+      return " Cursor login may have expired; run `cursor-agent login`.";
+    }
+    return "";
+  }
+
   /* ------------------------------ sessions ------------------------------ */
 
   async newSession(): Promise<void> {
@@ -345,17 +595,31 @@ export class ChatController implements vscode.Disposable {
     this.resetTranscript();
     this.sessionId = response.sessionId;
     this.title = "New chat";
+    this.usage = undefined;
+    this.configOptions = [];
     this.applySessionState(response.modes, response.models, response.configOptions);
     this.persistSession(this.sessionId);
     this.log.info(`session ready: ${this.sessionId} (mode ${this.mode}, ${this.models.length} models)`);
     this.patchSession();
+    this.postState();
+    void this.applyConfiguredSessionDefaults();
+  }
 
-    const config = getConfig();
-    if (config.mode !== this.mode && this.modes.some((mode) => mode.id === config.mode)) {
-      await this.setMode(config.mode);
-    }
-    if (config.model && this.models.some((model) => model.modelId === config.model)) {
-      await this.setModel(config.model);
+  /** Mode/model/Fast sync after session/new or load; safe to run in the background. */
+  private async applyConfiguredSessionDefaults(): Promise<void> {
+    try {
+      const config = getConfig();
+      if (config.mode !== this.mode && this.modes.some((mode) => mode.id === config.mode)) {
+        await this.setMode(config.mode);
+      }
+      if (config.model && this.models.some((model) => model.modelId === config.model)) {
+        await this.setModel(config.model);
+      }
+      await this.ensureDefaultFastOff();
+      this.patchSession();
+      this.postState();
+    } catch (error) {
+      this.log.warn(`session defaults sync failed: ${errorMessage(error)}`);
     }
   }
 
@@ -393,6 +657,7 @@ export class ChatController implements vscode.Disposable {
     }
     this.patchSession();
     this.postState();
+    void this.applyConfiguredSessionDefaults();
   }
 
   async pickSession(): Promise<void> {
@@ -466,7 +731,19 @@ export class ChatController implements vscode.Disposable {
     this.syncFast();
   }
 
+  private mergeConfigOptions(configOptions: SessionConfigOption[] | undefined): void {
+    for (const option of configOptions ?? []) {
+      const index = this.configOptions.findIndex((entry) => entry.id === option.id);
+      if (index >= 0) {
+        this.configOptions[index] = option;
+      } else {
+        this.configOptions.push(option);
+      }
+    }
+  }
+
   private applyConfigOptions(configOptions: SessionConfigOption[] | undefined): void {
+    this.mergeConfigOptions(configOptions);
     for (const option of configOptions ?? []) {
       if (option.type !== "select" || typeof option.currentValue !== "string") {
         continue;
@@ -488,6 +765,7 @@ export class ChatController implements vscode.Disposable {
         continue;
       }
     }
+    this.syncFast();
   }
 
   private patchSession(): void {
@@ -511,42 +789,141 @@ export class ChatController implements vscode.Disposable {
     }
   }
 
-  /** Cursor exposes per-model parameters inside the model id (`…[fast=true]`). */
-  private static withFast(modelId: string, fast: boolean): string {
-    if (/fast=(true|false)/.test(modelId)) {
-      return modelId.replace(/fast=(true|false)/, `fast=${fast}`);
-    }
-    return modelId;
+  private hasFastConfigOption(): boolean {
+    return this.configOptions.some((option) => option.id === "fast" || option.category === "fast");
+  }
+
+  private fastConfigOption(): SessionConfigOption | undefined {
+    return this.configOptions.find((option) => option.id === "fast" || option.category === "fast");
   }
 
   private syncFast(): void {
+    const fastOption = this.configOptions.find((option) => option.id === "fast");
+    if (fastOption) {
+      const value = fastOption.currentValue;
+      if (value === true || value === "true") {
+        this.fast = true;
+        return;
+      }
+      if (value === false || value === "false") {
+        this.fast = false;
+        return;
+      }
+    }
     const match = /fast=(true|false)/.exec(this.model);
     this.fast = match ? match[1] === "true" : undefined;
   }
 
+  private async trySetFastViaConfig(client: AcpClient, sessionId: string, enabled: boolean): Promise<boolean> {
+    const option = this.fastConfigOption();
+    if (!option) {
+      return false;
+    }
+    const attempts: Array<string | boolean> = [enabled ? "true" : "false", enabled];
+    for (const value of attempts) {
+      try {
+        const options = await client.setConfigOption(sessionId, option.id, value);
+        this.mergeConfigOptions(options);
+        this.applyConfigOptions(options);
+        this.syncFast();
+        return true;
+      } catch (error) {
+        this.log.debug(`set_config_option fast=${String(value)} failed: ${errorMessage(error)}`);
+      }
+    }
+    return false;
+  }
+
+  private fastSwitchError(enabled: boolean, error: unknown): string {
+    if (error instanceof RpcError && error.code === -32602 && !enabled) {
+      if (!nonFastVariantAdvertised(this.model, this.models) && !this.hasFastConfigOption()) {
+        return (
+          "Could not turn off Fast: this cursor-agent build only advertises Fast model variants over ACP. " +
+          "Try a newer CLI, or use parameterizedModelPicker with a separate fast config option."
+        );
+      }
+    }
+    if (error instanceof RpcError && error.code === -32602) {
+      return `Could not switch speed: cursor-agent rejected the request (Invalid params). The CLI may not support changing Fast for this model.`;
+    }
+    return `Could not switch speed: ${errorMessage(error)}`;
+  }
+
   async setFast(enabled: boolean): Promise<void> {
-    if (this.fast === undefined) {
+    if (!this.fastSupported()) {
       return;
     }
-    const next = ChatController.withFast(this.model, enabled);
-    if (next === this.model) {
+    if (!enabled && !nonFastVariantAdvertised(this.model, this.models) && !this.hasFastConfigOption()) {
+      this.addNotice(
+        "warn",
+        "This session's model list has no non-Fast variant. cursor-agent may only expose Fast over ACP for this model.",
+      );
       return;
     }
-    const previous = this.model;
-    this.model = next;
-    this.fast = enabled;
-    this.patchSession();
     const client = this.client;
     if (!client || !this.sessionId) {
       return;
     }
+    const previousModel = this.model;
+    const previousFast = this.fast;
+    this.fast = enabled;
+    this.patchSession();
+
+    const revert = (): void => {
+      this.model = previousModel;
+      this.syncFast();
+      this.patchSession();
+    };
+
+    if (await this.trySetFastViaConfig(client, this.sessionId, enabled)) {
+      const advertised = resolveAdvertisedFastModel(previousModel, this.models, enabled);
+      if (advertised) {
+        this.model = advertised;
+      } else if (/fast=(true|false)/.test(this.model)) {
+        this.model = withFastParam(this.model, enabled);
+      }
+      this.fast = enabled;
+      this.patchSession();
+      return;
+    }
+
+    const advertised = resolveAdvertisedFastModel(this.model, this.models, enabled);
+    const next = advertised ?? ( /fast=(true|false)/.test(this.model) ? withFastParam(this.model, enabled) : undefined );
+    if (!next) {
+      if (await this.trySetFastViaConfig(client, this.sessionId, enabled)) {
+        this.patchSession();
+        return;
+      }
+      this.fast = previousFast;
+      this.patchSession();
+      this.addNotice(
+        "warn",
+        enabled
+          ? "No Fast variant is available for this model in the current session."
+          : this.fastSwitchError(false, new RpcError(-32602, "Invalid params")),
+      );
+      return;
+    }
+    if (next === this.model && Boolean(this.fast) === enabled) {
+      return;
+    }
+    this.model = next;
+    this.syncFast();
+    this.patchSession();
     try {
       await client.setModel(this.sessionId, next);
     } catch (error) {
-      this.model = previous;
-      this.syncFast();
-      this.patchSession();
-      this.addNotice("error", `Could not switch speed: ${errorMessage(error)}`);
+      if (await this.trySetFastViaConfig(client, this.sessionId, enabled)) {
+        const advertised = resolveAdvertisedFastModel(previousModel, this.models, enabled);
+        if (advertised) {
+          this.model = advertised;
+        }
+        this.fast = enabled;
+        this.patchSession();
+        return;
+      }
+      revert();
+      this.addNotice("error", this.fastSwitchError(enabled, error));
     }
   }
 
@@ -558,7 +935,18 @@ export class ChatController implements vscode.Disposable {
     const previous = this.model;
     // Keep the user's Fast preference across model switches when supported.
     const desiredFast = this.fast;
-    const next = desiredFast === undefined ? modelId : ChatController.withFast(modelId, desiredFast);
+    let next = modelId;
+    if (desiredFast !== undefined) {
+      const resolved = resolveAdvertisedFastModel(modelId, this.models, desiredFast);
+      if (resolved) {
+        next = resolved;
+      } else if (/fast=(true|false)/.test(modelId)) {
+        next = withFastParam(modelId, desiredFast);
+      } else {
+        this.fast = undefined;
+        next = modelId;
+      }
+    }
     this.model = next;
     this.syncFast();
     this.patchSession();
@@ -583,10 +971,6 @@ export class ChatController implements vscode.Disposable {
   async send(text: string): Promise<void> {
     const prompt = text.trim();
     if (prompt.length === 0) {
-      return;
-    }
-    if (this.busy) {
-      this.addNotice("warn", "The agent is still responding. Stop it first, or wait for it to finish.");
       return;
     }
     if (!(await this.ensureReady())) {
@@ -616,38 +1000,138 @@ export class ChatController implements vscode.Disposable {
       this.patchSession();
     }
 
+    const generation = ++this.sendGeneration;
     this.cancelling = false;
+    if (this.busy) {
+      // cursor-agent ACP replaces an in-flight turn when a new `session/prompt` arrives.
+      this.resolvePermissions(null);
+      this.cancellation?.cancel();
+    }
     this.closeStreams();
     this.setBusy(true);
     const cancellation = new vscode.CancellationTokenSource();
     this.cancellation = cancellation;
+    const blocks = this.buildBlocks(prompt, chips);
     try {
-      const response = await client.prompt(sessionId, this.buildBlocks(prompt, chips), cancellation.token);
-      this.closeStreams();
-      if (response.stopReason === "cancelled") {
-        this.addNotice("info", "Response stopped.");
-      } else if (response.stopReason === "refusal") {
-        this.addNotice("warn", "The agent refused to continue this turn.");
-      } else if (response.stopReason === "max_tokens") {
-        this.addNotice("warn", "The agent hit its token limit for this turn.");
-      }
-      void this.refreshSessions();
-    } catch (error) {
-      this.closeStreams();
-      if (error instanceof RequestCancelledError) {
-        this.addNotice("info", "Response stopped.");
-      } else {
-        this.addNotice("error", `Request failed: ${errorMessage(error)}`);
-      }
+      await this.promptWithTransportRetry(sessionId, blocks, cancellation.token, generation);
     } finally {
       if (this.cancellation === cancellation) {
         this.cancellation = undefined;
       }
       cancellation.dispose();
-      this.setBusy(false);
-      this.persistSession(this.sessionId);
-      this.postState();
+      if (this.sendGeneration === generation) {
+        this.setBusy(false);
+        this.persistSession(this.sessionId);
+        this.postState();
+      }
     }
+  }
+
+  private async promptWithTransportRetry(
+    sessionId: string,
+    blocks: ContentBlock[],
+    token: vscode.CancellationToken,
+    generation: number,
+  ): Promise<void> {
+    for (let attempt = 1; attempt <= AGENT_TRANSPORT_RETRY_ATTEMPTS; attempt++) {
+      if (attempt > 1) {
+        this.stripFailedAssistantTurn();
+        this.post({
+          type: "notice",
+          level: "info",
+          text: `Network issue — retrying your message (${attempt}/${AGENT_TRANSPORT_RETRY_ATTEMPTS})…`,
+        });
+        await delayMs(AGENT_TRANSPORT_RETRY_DELAY_MS * attempt);
+        if (!(await this.ensureReady(this.client?.connectionClosed ?? true))) {
+          return;
+        }
+      }
+
+      const client = this.client;
+      if (!client || !this.sessionId) {
+        return;
+      }
+
+      try {
+        const response = await client.prompt(this.sessionId, blocks, token);
+        this.closeStreams();
+        const inline = this.lastAssistantInlineTransportError();
+        if (inline) {
+          if (attempt < AGENT_TRANSPORT_RETRY_ATTEMPTS) {
+            this.log.warn(`inline transport error; retrying prompt: ${inline}`);
+            continue;
+          }
+          this.addNotice("error", `Request failed: ${inline}${retriableAgentTransportHint()}`);
+          return;
+        }
+        if (response.stopReason === "cancelled") {
+          if (this.sendGeneration === generation) {
+            this.addNotice("info", "Response stopped.");
+          }
+        } else if (response.stopReason === "refusal") {
+          this.addNotice("warn", "The agent refused to continue this turn.");
+        } else if (response.stopReason === "max_tokens") {
+          this.addNotice("warn", "The agent hit its token limit for this turn.");
+        }
+        this.applyPromptUsage(response.usage);
+        void this.refreshSessions();
+        return;
+      } catch (error) {
+        this.closeStreams();
+        if (error instanceof RequestCancelledError) {
+          if (this.sendGeneration === generation) {
+            this.addNotice("info", "Response stopped.");
+          }
+          return;
+        }
+        const message = errorMessage(error);
+        const retriable = this.isTransportFailure(message, this.client?.diagnostics ?? "");
+        if (retriable && attempt < AGENT_TRANSPORT_RETRY_ATTEMPTS) {
+          this.log.warn(`prompt transport error (attempt ${attempt}): ${message}`);
+          if (this.client?.connectionClosed) {
+            await this.ensureReady(true);
+          }
+          continue;
+        }
+        const hint = retriable ? retriableAgentTransportHint() : "";
+        this.addNotice("error", `Request failed: ${message}${hint}`);
+        return;
+      }
+    }
+  }
+
+  private lastAssistantInlineTransportError(): string | undefined {
+    for (let index = this.items.length - 1; index >= 0; index -= 1) {
+      const item = this.items[index];
+      if (item?.kind === "assistant") {
+        return inlineRetriableTransportError(item.text);
+      }
+    }
+    return undefined;
+  }
+
+  private stripFailedAssistantTurn(): void {
+    for (let index = this.items.length - 1; index >= 0; index -= 1) {
+      const item = this.items[index];
+      if (item?.kind === "assistant") {
+        this.removeItem(item.id);
+        if (this.activeAssistantId === item.id) {
+          this.activeAssistantId = undefined;
+        }
+        return;
+      }
+    }
+  }
+
+  private removeItem(id: string): void {
+    const index = this.items.findIndex((item) => item.id === id);
+    if (index < 0) {
+      return;
+    }
+    this.items.splice(index, 1);
+    this.itemById.delete(id);
+    this.streamRawText.delete(id);
+    this.post({ type: "item.remove", id });
   }
 
   async cancel(): Promise<void> {
@@ -671,7 +1155,13 @@ export class ChatController implements vscode.Disposable {
     const blocks: ContentBlock[] = [];
     const sizes = getConfig().maxContextChars;
     for (const chip of chips) {
-      if (chip.kind === "file" && chip.path) {
+      if (chip.kind === "image" && chip.text) {
+        blocks.push({
+          type: "image",
+          data: chip.text,
+          mimeType: chip.mimeType ?? "image/png",
+        });
+      } else if (chip.kind === "file" && chip.path) {
         blocks.push({
           type: "resource_link",
           name: path.basename(chip.path),
@@ -693,12 +1183,15 @@ export class ChatController implements vscode.Disposable {
   /* ---------------------------- transcript ------------------------------ */
 
   private resetTranscript(): void {
+    this.clearPendingDeltas();
     this.items = [];
     this.itemById.clear();
     this.toolByCallId.clear();
+    this.streamRawText.clear();
     this.activeAssistantId = undefined;
     this.activeThinkingId = undefined;
     this.activeUserId = undefined;
+    this.pendingUserRaw = undefined;
     this.post({ type: "cleared" });
   }
 
@@ -717,13 +1210,35 @@ export class ChatController implements vscode.Disposable {
     this.post({ type: "item.patch", id, patch });
   }
 
-  private appendDelta(id: string, text: string): void {
+  private appendSanitizedDelta(
+    id: string,
+    chunk: string,
+    allowed: "assistant" | "thinking" | "user",
+  ): void {
     const item = this.itemById.get(id);
-    if (!item || (item.kind !== "assistant" && item.kind !== "thinking")) {
+    if (!item || item.kind !== allowed) {
       return;
     }
-    (item as AssistantItem | ThinkingItem).text += text;
-    this.post({ type: "item.delta", id, text });
+    const raw = (this.streamRawText.get(id) ?? "") + chunk;
+    this.streamRawText.set(id, raw);
+    const clean = stripCursorHarnessMarkup(raw);
+    const prevClean = item.text;
+    item.text = clean;
+    if (clean === prevClean) {
+      return;
+    }
+    if (clean.startsWith(prevClean)) {
+      this.queueDelta(id, clean.slice(prevClean.length));
+    } else {
+      this.pendingDeltas.delete(id);
+      this.patchItem(id, { text: clean } as Partial<ChatItem>);
+    }
+  }
+
+  private finishStreamRaw(id: string | undefined): void {
+    if (id) {
+      this.streamRawText.delete(id);
+    }
   }
 
   private addNotice(level: NoticeItem["level"], text: string): void {
@@ -733,10 +1248,15 @@ export class ChatController implements vscode.Disposable {
   private closeStreams(): void {
     if (this.activeAssistantId) {
       this.patchItem(this.activeAssistantId, { streaming: false } as Partial<ChatItem>);
+      this.finishStreamRaw(this.activeAssistantId);
       this.activeAssistantId = undefined;
     }
     if (this.activeThinkingId) {
-      this.patchItem(this.activeThinkingId, { streaming: false } as Partial<ChatItem>);
+      this.patchItem(this.activeThinkingId, {
+        streaming: false,
+        endedAt: Date.now(),
+      } as Partial<ChatItem>);
+      this.finishStreamRaw(this.activeThinkingId);
       this.activeThinkingId = undefined;
     }
   }
@@ -755,16 +1275,26 @@ export class ChatController implements vscode.Disposable {
           return;
         }
         if (this.activeUserId) {
-          this.appendDeltaTo(this.activeUserId, text);
+          this.appendSanitizedDelta(this.activeUserId, text, "user");
         } else {
-          const item: UserItem = { kind: "user", id: nextItemId("user"), text, contexts: [], at: Date.now() };
+          const raw = (this.pendingUserRaw ?? "") + text;
+          const clean = stripCursorHarnessMarkup(raw);
+          if (!clean.trim()) {
+            this.pendingUserRaw = raw;
+            return;
+          }
+          this.pendingUserRaw = undefined;
+          const item: UserItem = { kind: "user", id: nextItemId("user"), text: clean, contexts: [], at: Date.now() };
+          this.streamRawText.set(item.id, raw);
           this.appendItem(item);
           this.activeUserId = item.id;
         }
         break;
       }
       case "agent_message_chunk": {
+        this.finishStreamRaw(this.activeUserId);
         this.activeUserId = undefined;
+        this.pendingUserRaw = undefined;
         const text = contentText(update.content);
         if (!text) {
           return;
@@ -781,7 +1311,7 @@ export class ChatController implements vscode.Disposable {
           this.appendItem(item);
           this.activeAssistantId = item.id;
         }
-        this.appendDelta(this.activeAssistantId, text);
+        this.appendSanitizedDelta(this.activeAssistantId, text, "assistant");
         break;
       }
       case "agent_thought_chunk": {
@@ -800,7 +1330,7 @@ export class ChatController implements vscode.Disposable {
           this.appendItem(item);
           this.activeThinkingId = item.id;
         }
-        this.appendDelta(this.activeThinkingId, text);
+        this.appendSanitizedDelta(this.activeThinkingId, text, "thinking");
         break;
       }
       case "tool_call": {
@@ -846,7 +1376,11 @@ export class ChatController implements vscode.Disposable {
           this.availableCommands = commands
             .map((command) => command as { name?: unknown; description?: unknown })
             .filter((command) => typeof command.name === "string")
-            .map((command) => ({ name: String(command.name), description: String(command.description ?? "") }));
+            .map((command) => ({
+              name: String(command.name).replace(/^\//, ""),
+              description: String(command.description ?? ""),
+            }));
+          this.patchSession();
         }
         break;
       }
@@ -858,9 +1392,27 @@ export class ChatController implements vscode.Disposable {
         }
         break;
       }
-      case "usage_update":
-      case "compaction_update":
-      case "compaction_summary_chunk":
+      case "usage_update": {
+        this.applyUsageUpdate(update);
+        break;
+      }
+      case "compaction_update": {
+        this.compactionSummaryPending = true;
+        this.addNotice("info", "Context was compacted to fit the model window.");
+        break;
+      }
+      case "compaction_summary_chunk": {
+        const summary = contentText(update.content);
+        if (summary && this.compactionSummaryPending) {
+          const clean = stripCursorHarnessMarkup(summary).trim();
+          if (clean) {
+            const preview = clean.length > 500 ? `${clean.slice(0, 497)}…` : clean;
+            this.addNotice("info", `Compaction summary: ${preview}`);
+          }
+          this.compactionSummaryPending = false;
+        }
+        break;
+      }
       case "subagent_update":
       case "session_message":
       case "session_message_chunk":
@@ -873,18 +1425,73 @@ export class ChatController implements vscode.Disposable {
     }
   }
 
-  private appendDeltaTo(id: string, text: string): void {
-    const item = this.itemById.get(id);
-    if (!item || item.kind !== "user") {
+  private applyUsageUpdate(update: Record<string, unknown>): void {
+    const nested = (update.usage ?? update.context ?? update.tokenUsage) as Record<string, unknown> | undefined;
+    const usedRaw =
+      update.used ??
+      update.contextUsed ??
+      update.usedTokens ??
+      nested?.used ??
+      nested?.contextUsed ??
+      nested?.inputTokens;
+    const sizeRaw =
+      update.size ??
+      update.contextSize ??
+      update.maxTokens ??
+      nested?.size ??
+      nested?.contextSize ??
+      nested?.maxTokens;
+    let used = typeof usedRaw === "number" ? usedRaw : Number(usedRaw);
+    let size = typeof sizeRaw === "number" ? sizeRaw : Number(sizeRaw);
+    if (nested && !Number.isFinite(used) && nested.outputTokens !== undefined) {
+      const input = Number(nested.inputTokens ?? 0);
+      const output = Number(nested.outputTokens ?? 0);
+      if (Number.isFinite(input) || Number.isFinite(output)) {
+        used = input + output;
+      }
+    }
+    if (!Number.isFinite(used) || !Number.isFinite(size) || size <= 0) {
       return;
     }
-    item.text += text;
-    this.post({ type: "item.delta", id, text });
+    const costRecord = update.cost as { amount?: unknown; currency?: unknown } | null | undefined;
+    const usage: SessionUsage = {
+      used: Math.max(0, used),
+      size: Math.max(1, size),
+      kind: "context",
+      ...(costRecord &&
+      typeof costRecord.amount === "number" &&
+      typeof costRecord.currency === "string"
+        ? { cost: { amount: costRecord.amount, currency: costRecord.currency } }
+        : {}),
+    };
+    this.usage = usage;
+    this.patchSession();
+  }
+
+  private applyPromptUsage(
+    usage: { used?: number; size?: number; inputTokens?: number; outputTokens?: number } | undefined,
+  ): void {
+    if (!usage) {
+      return;
+    }
+    const used =
+      usage.used ??
+      (usage.inputTokens !== undefined && usage.outputTokens !== undefined
+        ? usage.inputTokens + usage.outputTokens
+        : undefined);
+    if (used === undefined || usage.size === undefined) {
+      return;
+    }
+    this.applyUsageUpdate({ used, size: usage.size });
   }
 
   private closeThinking(): void {
     if (this.activeThinkingId) {
-      this.patchItem(this.activeThinkingId, { streaming: false } as Partial<ChatItem>);
+      this.patchItem(this.activeThinkingId, {
+        streaming: false,
+        endedAt: Date.now(),
+      } as Partial<ChatItem>);
+      this.finishStreamRaw(this.activeThinkingId);
       this.activeThinkingId = undefined;
     }
   }
@@ -970,6 +1577,79 @@ export class ChatController implements vscode.Disposable {
 
   /* ---------------------------- permissions ----------------------------- */
 
+  private loadPermissionGrants(): void {
+    const stored = this.context.globalState.get<PermissionGrantsStore>(PERMISSION_GRANTS_STORAGE_KEY) ?? {};
+    this.permissionGrants.clear();
+    for (const [key, decision] of Object.entries(stored)) {
+      if (decision === "allow" || decision === "reject") {
+        this.permissionGrants.set(key, decision);
+      }
+    }
+  }
+
+  private async persistPermissionGrants(): Promise<void> {
+    const store: PermissionGrantsStore = Object.fromEntries(this.permissionGrants);
+    await this.context.globalState.update(PERMISSION_GRANTS_STORAGE_KEY, store);
+  }
+
+  private rememberPermissionGrant(request: RequestPermissionRequest, decision: PermissionGrantDecision): void {
+    this.permissionGrants.set(permissionGrantKey(request), decision);
+    void this.persistPermissionGrants();
+  }
+
+  resetSavedPermissionGrants(): void {
+    this.permissionGrants.clear();
+    void this.persistPermissionGrants();
+  }
+
+  async clearPermissionGrants(): Promise<void> {
+    if (this.permissionGrants.size === 0) {
+      void vscode.window.showInformationMessage("No saved permission choices to clear.");
+      return;
+    }
+    const choice = await vscode.window.showWarningMessage(
+      "Clear all “Always allow / reject” choices saved by Cursor Agent?",
+      { modal: true },
+      "Clear",
+    );
+    if (choice !== "Clear") {
+      return;
+    }
+    this.resetSavedPermissionGrants();
+    void vscode.window.showInformationMessage("Saved permission choices cleared.");
+  }
+
+  private storedPermissionResponse(request: RequestPermissionRequest): RequestPermissionResponse | undefined {
+    const stored = this.permissionGrants.get(permissionGrantKey(request));
+    if (stored === "allow") {
+      const option = pickAllowOption(request.options);
+      return option ? { outcome: { outcome: "selected", optionId: option.optionId } } : undefined;
+    }
+    if (stored === "reject") {
+      const option = pickRejectOption(request.options);
+      return option ? { outcome: { outcome: "selected", optionId: option.optionId } } : undefined;
+    }
+    return undefined;
+  }
+
+  private finishPermissionChoice(
+    request: RequestPermissionRequest,
+    optionId: string,
+    displayOptions: { optionId: string; name: string; kind: string }[],
+  ): RequestPermissionResponse {
+    const display = displayOptions.find((option) => option.optionId === optionId);
+    const agentOption = request.options.find((option) => option.optionId === optionId);
+    const grant = grantDecisionForChoice(optionId, display?.kind ?? agentOption?.kind);
+    if (grant) {
+      this.rememberPermissionGrant(request, grant);
+    }
+    const agentOptionId = agentOptionIdForGrant(request.options, optionId, display?.kind ?? agentOption?.kind);
+    if (!agentOptionId) {
+      return { outcome: { outcome: "cancelled" } };
+    }
+    return { outcome: { outcome: "selected", optionId: agentOptionId } };
+  }
+
   private async askPermission(request: RequestPermissionRequest): Promise<RequestPermissionResponse> {
     if (this.cancelling) {
       // ACP requires clients to answer pending permission requests with `cancelled`
@@ -989,6 +1669,17 @@ export class ChatController implements vscode.Disposable {
       }
     }
 
+    const stored = this.storedPermissionResponse(request);
+    if (stored) {
+      return stored;
+    }
+
+    const displayOptions = augmentPermissionOptions(request.options).map((option) => ({
+      optionId: option.optionId,
+      name: option.name,
+      kind: option.kind,
+    }));
+
     const id = nextItemId("perm");
     const item: PermissionItem = {
       kind: "permission",
@@ -996,7 +1687,7 @@ export class ChatController implements vscode.Disposable {
       title: String(request.toolCall.title ?? "Permission required"),
       toolKind: kind,
       ...(stringifyInput(request.toolCall.rawInput) ? { detail: stringifyInput(request.toolCall.rawInput) } : {}),
-      options: request.options.map((option) => ({ optionId: option.optionId, name: option.name, kind: option.kind })),
+      options: displayOptions,
       at: Date.now(),
     };
     this.appendItem(item);
@@ -1008,11 +1699,11 @@ export class ChatController implements vscode.Disposable {
           resolve({ outcome: { outcome: "cancelled" } });
           return;
         }
-        const chosen = request.options.find((option) => option.optionId === optionId);
+        const label = displayOptions.find((option) => option.optionId === optionId)?.name ?? optionId;
         this.patchItem(id, {
-          resolved: { optionId, label: chosen?.name ?? optionId },
+          resolved: { optionId, label },
         } as Partial<ChatItem>);
-        resolve({ outcome: { outcome: "selected", optionId } });
+        resolve(this.finishPermissionChoice(request, optionId, displayOptions));
       });
     });
   }
@@ -1067,55 +1758,191 @@ export class ChatController implements vscode.Disposable {
   }
 
   async attachViaQuickPick(): Promise<void> {
-    const editor = vscode.window.activeTextEditor;
-    const picked = await vscode.window.showQuickPick(
-      [
-        { label: "$(selection) Selection", value: "selection", enabled: Boolean(editor && !editor.selection.isEmpty) },
-        { label: "$(file) Active file", value: "file", enabled: Boolean(editor) },
-        { label: "$(warning) Diagnostics", value: "diagnostics", enabled: true },
-      ].map((entry) => ({ label: entry.enabled ? entry.label : `${entry.label} (unavailable)`, value: entry.value })),
-      { title: "Attach context to the Cursor Agent chat" },
-    );
-    if (!picked) {
-      return;
-    }
-    if (picked.value === "selection") {
-      this.addSelectionFromEditor(editor);
-    } else if (picked.value === "file") {
-      this.addFile(undefined, editor);
-    } else {
-      await this.addDiagnostics(editor?.document.uri);
-    }
+    await this.attachKind("selection");
   }
 
-  /** `@` in the composer: pick a workspace file, attach it and insert a mention. */
-  async pickFile(): Promise<void> {
+  async attachKind(kind: "selection" | "file" | "diagnostics" | "image"): Promise<void> {
     const editor = vscode.window.activeTextEditor;
-    const files = await vscode.workspace.findFiles("**/*", "**/{node_modules,.git,dist,out,build}/**", 4000);
-    const picked = await vscode.window.showQuickPick(
-      files
-        .map((uri) => ({
-          label: path.basename(uri.fsPath),
-          description: vscode.workspace.asRelativePath(uri, false),
-          uri,
-        }))
-        .sort((a, b) => a.description.localeCompare(b.description)),
-      {
-        title: "Attach a file to the Cursor Agent chat",
-        placeHolder: "Type to search workspace files",
-        matchOnDescription: true,
-        ignoreFocusOut: true,
-      },
-    );
-    if (!picked) {
-      this.post({ type: "insertText", text: "@" });
+    if (kind === "selection") {
+      if (!this.addSelectionFromEditor(editor)) {
+        this.addNotice("info", "Select some code in the editor first.");
+      }
       return;
     }
-    this.addContext(fileChip(picked.uri, editor));
-    this.post({
-      type: "insertText",
-      text: `@${vscode.workspace.asRelativePath(picked.uri, false)} `,
+    if (kind === "file") {
+      if (!this.addFile(undefined, editor)) {
+        this.addNotice("info", "Open a workspace file to attach.");
+      }
+      return;
+    }
+    if (kind === "diagnostics") {
+      await this.addDiagnostics(editor?.document.uri);
+      return;
+    }
+    await this.attachImage();
+  }
+
+  private async attachImage(): Promise<void> {
+    if (!this.promptImages) {
+      this.addNotice("warn", "This agent session does not accept image attachments.");
+      return;
+    }
+    const picked = await vscode.window.showOpenDialog({
+      canSelectMany: false,
+      openLabel: "Attach image",
+      filters: { Images: ["png", "jpg", "jpeg", "gif", "webp", "bmp"] },
     });
+    const uri = picked?.[0];
+    if (!uri) {
+      return;
+    }
+    const bytes = await vscode.workspace.fs.readFile(uri);
+    if (bytes.byteLength > 8 * 1024 * 1024) {
+      this.addNotice("warn", "Images must be 8 MB or smaller.");
+      return;
+    }
+    const ext = path.extname(uri.fsPath).replace(".", "").toLowerCase();
+    const mimeType =
+      ext === "jpg" || ext === "jpeg"
+        ? "image/jpeg"
+        : ext === "gif"
+          ? "image/gif"
+          : ext === "webp"
+            ? "image/webp"
+            : ext === "bmp"
+              ? "image/bmp"
+              : "image/png";
+    this.addImageChip(path.basename(uri.fsPath), mimeType, Buffer.from(bytes).toString("base64"), `${(bytes.byteLength / 1024).toFixed(1)} KB`);
+  }
+
+  addImageChip(label: string, mimeType: string, base64: string, detail?: string): void {
+    if (!this.promptImages) {
+      this.addNotice("warn", "This agent session does not accept image attachments.");
+      return;
+    }
+    if (base64.length > 12_000_000) {
+      this.addNotice("warn", "Images must be 8 MB or smaller.");
+      return;
+    }
+    this.addContext({
+      id: nextItemId("ctx"),
+      kind: "image",
+      label,
+      detail,
+      mimeType,
+      text: base64,
+    });
+  }
+
+  private async workspaceFiles(): Promise<vscode.Uri[]> {
+    const now = Date.now();
+    if (this.workspaceFileCache && now - this.workspaceFileCache.fetchedAt < 30_000) {
+      return this.workspaceFileCache.paths;
+    }
+    const paths = await vscode.workspace.findFiles("**/*", "**/{node_modules,.git,dist,out,build}/**", 4000);
+    this.workspaceFileCache = { fetchedAt: now, paths };
+    return paths;
+  }
+
+  private fileSearchEntry(uri: vscode.Uri, isDirectory: boolean): FileSearchEntry {
+    const mapper = this.webviewUriMapper;
+    const icon = mapper ? resolveFileIconView(uri, isDirectory, mapper) : undefined;
+    return {
+      path: uri.fsPath,
+      label: path.basename(uri.fsPath),
+      description: vscode.workspace.asRelativePath(uri, false),
+      ...(isDirectory ? { isDirectory: true } : {}),
+      ...(icon ? { icon } : {}),
+    };
+  }
+
+  private workspaceRootUri(): vscode.Uri | undefined {
+    const cwd = workspaceCwd();
+    return cwd ? vscode.Uri.file(cwd) : vscode.workspace.workspaceFolders?.[0]?.uri;
+  }
+
+  private shouldSkipBrowseName(name: string): boolean {
+    return name === "node_modules" || name === ".git" || name === "dist" || name === "out" || name === "build";
+  }
+
+  async browseWorkspaceFiles(directory: string, requestId: number): Promise<void> {
+    const root = this.workspaceRootUri();
+    if (!root) {
+      this.post({
+        type: "fileBrowseResults",
+        requestId,
+        directory: "",
+        parentDirectory: null,
+        files: [],
+      });
+      return;
+    }
+    const relative = normalizeBrowseDirectory(root.fsPath, directory);
+    const target = relative.length > 0 ? vscode.Uri.joinPath(root, ...relative.split("/")) : root;
+    let entries: FileSearchEntry[] = [];
+    try {
+      const listing = await vscode.workspace.fs.readDirectory(target);
+      entries = listing
+        .filter(([name]) => !this.shouldSkipBrowseName(name) && !name.startsWith("."))
+        .map(([name, fileType]) => {
+          const uri = vscode.Uri.joinPath(target, name);
+          const isDirectory = fileType === vscode.FileType.Directory;
+          const entry = this.fileSearchEntry(uri, isDirectory);
+          entry.description = pathRelativeToWorkspaceRoot(root.fsPath, uri.fsPath);
+          return entry;
+        })
+        .sort((a, b) => {
+          const aDir = Boolean(a.isDirectory);
+          const bDir = Boolean(b.isDirectory);
+          if (aDir !== bDir) {
+            return aDir ? -1 : 1;
+          }
+          return a.label.localeCompare(b.label);
+        });
+    } catch (error) {
+      this.log.warn(`browse ${relative || "."} failed: ${errorMessage(error)}`);
+    }
+    const parentDirectory =
+      relative.length === 0
+        ? null
+        : relative.includes("/")
+          ? relative.slice(0, relative.lastIndexOf("/"))
+          : "";
+    this.post({
+      type: "fileBrowseResults",
+      requestId,
+      directory: relative,
+      parentDirectory,
+      files: entries,
+    });
+  }
+
+  async searchWorkspaceFiles(query: string, requestId: number): Promise<void> {
+    const files = await this.workspaceFiles();
+    const needle = query.trim().toLowerCase();
+    const entries: FileSearchEntry[] = files
+      .map((uri) => this.fileSearchEntry(uri, false))
+      .filter((entry) => {
+        if (!needle) {
+          return true;
+        }
+        return (
+          entry.label.toLowerCase().includes(needle) ||
+          entry.description.toLowerCase().includes(needle)
+        );
+      })
+      .sort((a, b) => a.description.localeCompare(b.description))
+      .slice(0, 40);
+    this.post({ type: "fileSearchResults", requestId, files: entries });
+  }
+
+  /** `@` mention picked from the in-composer file list. */
+  async selectMention(filePath: string, start: number, end: number): Promise<void> {
+    const uri = vscode.Uri.file(filePath);
+    const editor = vscode.window.activeTextEditor;
+    this.addContext(fileChip(uri, editor));
+    const relative = vscode.workspace.asRelativePath(uri, false);
+    this.post({ type: "replaceInputRange", start, end, text: `@${relative} ` });
   }
 
   removeContext(id: string): void {
@@ -1154,8 +1981,24 @@ export class ChatController implements vscode.Disposable {
         void this.setFast(message.enabled);
         break;
       case "pickFile":
-        void this.pickFile();
         break;
+      case "searchFiles":
+        void this.searchWorkspaceFiles(message.query, message.requestId);
+        break;
+      case "browseFiles":
+        void this.browseWorkspaceFiles(message.directory, message.requestId);
+        break;
+      case "selectMention":
+        void this.selectMention(message.path, message.start, message.end);
+        break;
+      case "attachKind":
+        void this.attachKind(message.kind);
+        break;
+      case "attachImage": {
+        const bytes = Math.floor((message.data.length * 3) / 4);
+        this.addImageChip("", message.mimeType, message.data, `${(bytes / 1024).toFixed(1)} KB`);
+        break;
+      }
       case "permission":
         this.respondPermission(message.id, message.optionId);
         break;
@@ -1168,11 +2011,13 @@ export class ChatController implements vscode.Disposable {
       case "openLink":
         void this.openLink(message.href);
         break;
+      case "openTerminalOutput":
+        this.revealShellOutput(message.terminalId);
+        break;
       case "removeContext":
         this.removeContext(message.id);
         break;
       case "attach":
-        void this.attachViaQuickPick();
         break;
       case "retry":
         void this.ensureReady(true);
@@ -1185,9 +2030,20 @@ export class ChatController implements vscode.Disposable {
         this.log.show(true);
         break;
       case "openSettings":
-        void vscode.commands.executeCommand("workbench.action.openSettings", "@ext:znikot.cursor-agent-cli");
+        void vscode.commands.executeCommand("workbench.action.openSettings", "@ext:znikot.cursor-agent");
         break;
     }
+  }
+
+  private workspaceFolderPaths(): string[] {
+    return vscode.workspace.workspaceFolders?.map((folder) => folder.uri.fsPath) ?? [];
+  }
+
+  private resolveToolFilePath(filePath: string): string {
+    return resolveAgentFilePath(filePath, {
+      workspaceCwd: workspaceCwd(),
+      workspaceFolderPaths: this.workspaceFolderPaths(),
+    });
   }
 
   async openDiff(toolId: string, index: number): Promise<void> {
@@ -1199,37 +2055,71 @@ export class ChatController implements vscode.Disposable {
     if (!diff) {
       return;
     }
+    await this.openDiffForChange(diff);
+  }
+
+  private async openDiffForChange(diff: ToolDiff): Promise<void> {
+    const resolved = this.resolveToolFilePath(diff.path);
+    const baseName = path.basename(resolved);
     try {
-      const language = languageForPath(diff.path);
+      const language = languageForPath(resolved);
       const left = await vscode.workspace.openTextDocument({
         content: diff.oldText ?? "",
         language,
       });
-      // Prefer the real file on the right so the diff tracks the editor buffer.
-      const right = existsSync(diff.path)
-        ? vscode.Uri.file(diff.path)
-        : (await vscode.workspace.openTextDocument({ content: diff.newText, language })).uri;
+      const right = existsSync(resolved)
+        ? await vscode.workspace.openTextDocument(vscode.Uri.file(resolved))
+        : await vscode.workspace.openTextDocument({
+            content: diff.newText,
+            language,
+          });
+      const title = existsSync(resolved) ? `${baseName} ↔ Agent changes` : `${baseName} (new file)`;
       await vscode.commands.executeCommand(
         "vscode.diff",
         left.uri,
-        right,
-        `${path.basename(diff.path)} (Cursor Agent)`,
-        { preview: true },
+        right.uri,
+        title,
+        { preview: false },
       );
     } catch (error) {
-      this.log.warn(`could not open diff: ${errorMessage(error)}`);
+      this.log.warn(`could not open diff for ${resolved}: ${errorMessage(error)}`);
+      void vscode.window.showWarningMessage(`Cursor Agent: cannot open diff for ${baseName}.`);
     }
   }
 
   /** Open (or reveal) a file the agent read, edited or that the user attached. */
+  private findToolDiffForPath(filePath: string): ToolDiff | undefined {
+    const resolved = this.resolveToolFilePath(filePath);
+    for (const item of this.items) {
+      if (item.kind !== "tool") {
+        continue;
+      }
+      for (const diff of item.diffs) {
+        if (diff.path === filePath || this.resolveToolFilePath(diff.path) === resolved) {
+          return diff;
+        }
+      }
+    }
+    return undefined;
+  }
+
   async openFile(filePath: string, line?: number, endLine?: number): Promise<void> {
-    const absolute = path.isAbsolute(filePath)
-      ? filePath
-      : path.join(workspaceCwd() ?? "", filePath.replace(/^[\.\/\\]+/, ""));
+    const absolute = this.resolveToolFilePath(filePath);
     try {
-      const document = await vscode.workspace.openTextDocument(vscode.Uri.file(absolute));
+      const document = existsSync(absolute)
+        ? await vscode.workspace.openTextDocument(vscode.Uri.file(absolute))
+        : await (async () => {
+            const pending = this.findToolDiffForPath(filePath);
+            if (!pending) {
+              throw new Error("missing");
+            }
+            return vscode.workspace.openTextDocument({
+              content: pending.newText,
+              language: languageForPath(absolute),
+            });
+          })();
       const editor = await vscode.window.showTextDocument(document, {
-        preview: true,
+        preview: false,
         viewColumn: vscode.ViewColumn.Active,
       });
       if (line && line > 0) {
@@ -1244,6 +2134,10 @@ export class ChatController implements vscode.Disposable {
         );
       }
     } catch (error) {
+      if (error instanceof Error && error.message === "missing") {
+        void vscode.window.showWarningMessage(`Cursor Agent: file not found (${absolute}).`);
+        return;
+      }
       this.log.warn(`could not open ${absolute}: ${errorMessage(error)}`);
       void vscode.window.showWarningMessage(`Cursor Agent: cannot open ${absolute}.`);
     }
@@ -1280,11 +2174,31 @@ export class ChatController implements vscode.Disposable {
     this.postState();
   }
 
+  private revealShellOutput(terminalId: string): void {
+    const snapshot = this.client?.revealTerminalOutput(terminalId);
+    if (!snapshot) {
+      void vscode.window.showInformationMessage("Shell output is no longer available for this command.");
+      return;
+    }
+    this.shellOutputChannel.clear();
+    this.shellOutputChannel.appendLine(snapshot.output || "(no output captured)");
+    if (snapshot.truncated) {
+      this.shellOutputChannel.appendLine("\n… output truncated (see Cursor Agent log for full capture limits).");
+    }
+    this.shellOutputChannel.show(true);
+  }
+
   dispose(): void {
     this.disposed = true;
+    this.clearPendingDeltas();
+    if (this.planUsageRefresh) {
+      clearInterval(this.planUsageRefresh);
+      this.planUsageRefresh = undefined;
+    }
     this.resolvePermissions(null);
     this.cancellation?.dispose();
     this.disposeClient();
+    this.shellOutputChannel.dispose();
     this.sinks.clear();
   }
 }
@@ -1338,6 +2252,10 @@ function languageForPath(filePath: string): string {
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+function delayMs(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 function extensionVersion(context: vscode.ExtensionContext): string {
