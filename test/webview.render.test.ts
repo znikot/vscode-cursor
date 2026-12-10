@@ -145,6 +145,37 @@ test("webview boots and asks the host for state", () => {
   assert.deepEqual(posted[0], { type: "ready" });
 });
 
+test("scroll near top requests older transcript rows when hasOlder", async () => {
+  const many = Array.from({ length: 50 }, (_, index) => ({
+    kind: "user" as const,
+    id: `u-${index}`,
+    text: `m${index}`,
+    contexts: [],
+    at: index,
+  }));
+  host({
+    type: "state",
+    state: {
+      session: emptySession,
+      busy: false,
+      contexts: [],
+      sessions: [],
+      connecting: false,
+      compactChat: false,
+      ...defaultViewExtras,
+      items: many.slice(25),
+      transcript: { offset: 25, total: 50, hasOlder: true },
+    },
+  });
+  await tick();
+  assert.equal(transcript.querySelectorAll(".item-user").length, 25);
+  posted.length = 0;
+  transcript.scrollTop = 0;
+  transcript.dispatchEvent(new dom.window.Event("scroll"));
+  await tick();
+  assert.deepEqual(posted.at(-1), { type: "loadOlderTranscript" });
+});
+
 test("renders markdown, tool cards, permission options and contexts", async () => {
   host({
     type: "state",

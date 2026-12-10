@@ -79,6 +79,11 @@ import {
   writePersistedSessionSnapshot,
   type SessionSnapshot,
 } from "./sessionHistoryStore.ts";
+import {
+  initialTranscriptUiOffset,
+  olderTranscriptChunk,
+  sliceTranscriptForUi,
+} from "./transcriptUiWindow.ts";
 
 type Sink = (message: HostMessage) => void | PromiseLike<boolean>;
 
@@ -167,6 +172,8 @@ export class ChatController implements vscode.Disposable {
   private readonly persistSnapshotTimers = new Map<string, ReturnType<typeof setTimeout>>();
   /** While `session/load` replays into memory, skip per-item webview posts (one `state` at end). */
   private transcriptReplayMuted = false;
+  /** First full-transcript row visible in the webview (0 = entire transcript sent). */
+  private readonly uiTranscriptOffset = new Map<string, number>();
 
   constructor(context: vscode.ExtensionContext, log: vscode.LogOutputChannel) {
     this.context = context;
@@ -210,9 +217,11 @@ export class ChatController implements vscode.Disposable {
   }
 
   getState(): ViewState {
+    const slice = this.transcriptSliceForUi();
     return {
       session: this.sessionSummary(),
-      items: this.items,
+      items: slice.items,
+      ...(slice.meta ? { transcript: slice.meta } : {}),
       busy: this.busy,
       contexts: this.contexts,
       sessions: this.sessions,
@@ -222,6 +231,47 @@ export class ChatController implements vscode.Disposable {
       ...(this.sessionLoading ? { sessionLoading: this.sessionLoading } : {}),
       ...(this.error ? { error: this.error } : {}),
     };
+  }
+
+  private resetTranscriptUiWindow(sessionId: string, total: number): void {
+    this.uiTranscriptOffset.set(sessionId, initialTranscriptUiOffset(total));
+  }
+
+  private transcriptSliceForUi(): ReturnType<typeof sliceTranscriptForUi> {
+    const sessionId = this.sessionId;
+    if (!sessionId) {
+      return sliceTranscriptForUi(this.items, 0);
+    }
+    let offset = this.uiTranscriptOffset.get(sessionId);
+    if (offset === undefined) {
+      offset = initialTranscriptUiOffset(this.items.length);
+      this.uiTranscriptOffset.set(sessionId, offset);
+    }
+    const slice = sliceTranscriptForUi(this.items, offset);
+    if (slice.meta) {
+      this.uiTranscriptOffset.set(sessionId, slice.meta.offset);
+    }
+    return slice;
+  }
+
+  private loadOlderTranscript(): void {
+    const sessionId = this.sessionId;
+    if (!sessionId) {
+      return;
+    }
+    const offset = this.uiTranscriptOffset.get(sessionId) ?? initialTranscriptUiOffset(this.items.length);
+    const older = olderTranscriptChunk(this.items, offset);
+    if (!older) {
+      this.post({ type: "transcript.prepend", items: [], hasOlder: false, offset: 0 });
+      return;
+    }
+    this.uiTranscriptOffset.set(sessionId, older.newOffset);
+    this.post({
+      type: "transcript.prepend",
+      items: older.chunk,
+      hasOlder: older.hasOlder,
+      offset: older.newOffset,
+    });
   }
 
   private setSessionLoading(label: string | undefined): void {
@@ -559,9 +609,30 @@ export class ChatController implements vscode.Disposable {
     return undefined;
   }
 
+  /** Write in-memory transcript to extension storage, then paint the UI from that snapshot. */
+  private async persistSnapshotAndActivateUi(
+    sessionId: string,
+    options: { warn?: boolean } = {},
+  ): Promise<void> {
+    this.captureActiveSessionSnapshot();
+    const pending = this.persistSnapshotTimers.get(sessionId);
+    if (pending) {
+      clearTimeout(pending);
+      this.persistSnapshotTimers.delete(sessionId);
+    }
+    await this.flushPersistSnapshot(sessionId);
+    const snapshot = this.sessionSnapshots.get(sessionId);
+    if (!snapshot) {
+      return;
+    }
+    this.log.info(`UI history materialized for ${sessionId} (${snapshot.items.length} items)`);
+    this.activateCachedSession(sessionId, snapshot, options);
+  }
+
   private activateCachedSession(sessionId: string, snapshot: SessionSnapshot, options: { warn?: boolean } = {}): void {
     this.syncCurrentTabMeta();
     this.sessionId = sessionId;
+    this.resetTranscriptUiWindow(sessionId, snapshot.items.length);
     this.items = snapshot.items;
     this.rebuildTranscriptIndexes();
     this.contexts = snapshot.contexts.map((chip) => ({ ...chip }));
@@ -987,11 +1058,7 @@ export class ChatController implements vscode.Disposable {
       if (this.title === "New chat") {
         this.title = `Session ${sessionId.slice(0, 8)}`;
       }
-      this.patchSession();
-      this.setBusy(this.busyBySession.get(sessionId) ?? false);
-      this.postOpenTabs();
-      this.postState();
-      this.captureActiveSessionSnapshot();
+      await this.persistSnapshotAndActivateUi(sessionId);
       void this.applyConfiguredSessionDefaults();
       void this.refreshSessions();
     } finally {
@@ -1008,6 +1075,7 @@ export class ChatController implements vscode.Disposable {
     this.tabMeta.delete(sessionId);
     this.busyBySession.delete(sessionId);
     this.sessionSnapshots.delete(sessionId);
+    this.uiTranscriptOffset.delete(sessionId);
     const persistTimer = this.persistSnapshotTimers.get(sessionId);
     if (persistTimer) {
       clearTimeout(persistTimer);
@@ -2585,6 +2653,9 @@ export class ChatController implements vscode.Disposable {
       }
       case "showLog":
         this.log.show(true);
+        break;
+      case "loadOlderTranscript":
+        this.loadOlderTranscript();
         break;
       case "openSettings":
         void vscode.commands.executeCommand("workbench.action.openSettings", "@ext:znikot.cursor-agent");

@@ -62,9 +62,18 @@ export interface OpenSessionTab {
   usage?: SessionUsage;
 }
 
+export interface TranscriptUiMeta {
+  /** Index of the first row in `items` within the full session transcript. */
+  offset: number;
+  total: number;
+  hasOlder: boolean;
+}
+
 export interface ViewState {
   session: SessionSummary;
   items: ChatItem[];
+  /** Set when only a tail slice of the transcript is in `items`; scroll up to load older rows. */
+  transcript?: TranscriptUiMeta;
   busy: boolean;
   contexts: ContextChip[];
   sessions: SessionEntry[];
@@ -89,6 +98,7 @@ export type HostMessage =
   | { type: "sessions"; sessions: SessionEntry[] }
   | { type: "openTabs"; tabs: OpenSessionTab[] }
   | { type: "sessionLoading"; active: boolean; label?: string }
+  | { type: "transcript.prepend"; items: ChatItem[]; hasOlder: boolean; offset: number }
   | { type: "notice"; level: "info" | "warn" | "error"; text: string }
   | { type: "error"; text: string }
   | { type: "cleared" }
@@ -139,5 +149,6 @@ export type WebviewMessage =
   | { type: "retry" }
   | { type: "openSettings" }
   | { type: "showLog" }
+  | { type: "loadOlderTranscript" }
   /** The webview caught a script error; surfaced in the agent log. */
   | { type: "webviewError"; message: string; detail?: string };

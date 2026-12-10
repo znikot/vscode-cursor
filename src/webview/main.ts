@@ -868,8 +868,8 @@ function transcriptMatchesSession(): boolean {
   return sid === transcriptSessionId;
 }
 
-const TRANSCRIPT_SEGMENT_SIZE = 25;
-const TRANSCRIPT_SEGMENT_THRESHOLD = 40;
+/** Match `TRANSCRIPT_UI_SCROLL_LOAD_PX` in transcriptUiWindow.ts */
+const TRANSCRIPT_SCROLL_LOAD_PX = 120;
 
 function applyTranscript(items: ChatItem[]): void {
   pendingDeltaIds.clear();
@@ -905,44 +905,34 @@ function prependTranscriptItems(items: ChatItem[]): void {
   transcript.scrollTop = prevScrollTop + (transcript.scrollHeight - prevScrollHeight);
 }
 
-/** Long histories: render the latest segment first, then prepend older chunks (bottom-up). */
+/** Host sends a visible slice; older rows load on scroll via `loadOlderTranscript`. */
 function setTranscript(items: ChatItem[]): void {
   const generation = ++transcriptRenderGeneration;
   const run = (): void => {
     if (generation !== transcriptRenderGeneration) {
       return;
     }
-    if (items.length <= TRANSCRIPT_SEGMENT_THRESHOLD) {
-      applyTranscript(items);
-      return;
-    }
-    const tail = items.slice(-TRANSCRIPT_SEGMENT_SIZE);
-    applyTranscript(tail);
-    let end = items.length - TRANSCRIPT_SEGMENT_SIZE;
-    const loadOlder = (): void => {
-      if (generation !== transcriptRenderGeneration) {
-        return;
-      }
-      if (end <= 0) {
-        resetUserMessageNav();
-        return;
-      }
-      const start = Math.max(0, end - TRANSCRIPT_SEGMENT_SIZE);
-      prependTranscriptItems(items.slice(start, end));
-      end = start;
-      if (end > 0) {
-        requestAnimationFrame(loadOlder);
-      } else {
-        resetUserMessageNav();
-      }
-    };
-    requestAnimationFrame(loadOlder);
+    applyTranscript(items);
   };
-  if (items.length <= TRANSCRIPT_SEGMENT_THRESHOLD) {
-    run();
-  } else {
+  if (items.length > 40) {
     requestAnimationFrame(run);
+  } else {
+    run();
   }
+}
+
+let transcriptHasOlder = false;
+let transcriptLoadingOlder = false;
+
+function onTranscriptScroll(): void {
+  if (!transcriptHasOlder || transcriptLoadingOlder) {
+    return;
+  }
+  if (transcript.scrollTop > TRANSCRIPT_SCROLL_LOAD_PX) {
+    return;
+  }
+  transcriptLoadingOlder = true;
+  post({ type: "loadOlderTranscript" });
 }
 
 function addItem(item: ChatItem): void {
@@ -1644,6 +1634,7 @@ function renderSessions(sessions: { sessionId: string; title: string; updatedAt?
 
 /* -------------------------------- events --------------------------------- */
 
+transcript.addEventListener("scroll", onTranscriptScroll, { passive: true });
 transcriptTop.addEventListener("click", () => {
   transcript.scrollTo({ top: 0, behavior: "smooth" });
 });
@@ -2169,6 +2160,8 @@ function handleHostMessage(message: HostMessage): void {
       switchComposerSession(sessionId);
       renderContexts(state.contexts);
       transcriptSessionId = sessionId;
+      transcriptHasOlder = state.transcript?.hasOlder ?? false;
+      transcriptLoadingOlder = false;
       setTranscript(state.items);
       setBusy(state.busy);
       renderSessions(state.sessions);
@@ -2246,6 +2239,14 @@ function handleHostMessage(message: HostMessage): void {
       hostSessionLoading = message.active ? message.label : undefined;
       refreshSessionLoaderOverlay(false);
       break;
+    case "transcript.prepend":
+      transcriptHasOlder = message.hasOlder;
+      transcriptLoadingOlder = false;
+      if (message.items.length > 0) {
+        prependTranscriptItems(message.items);
+        resetUserMessageNav();
+      }
+      break;
     case "openTabs": {
       const known = new Set(message.tabs.map((tab) => tab.sessionId));
       for (const id of composerDraftBySession.keys()) {
@@ -2271,6 +2272,8 @@ function handleHostMessage(message: HostMessage): void {
       break;
     case "cleared":
       transcriptSessionId = session?.sessionId ?? null;
+      transcriptHasOlder = false;
+      transcriptLoadingOlder = false;
       setTranscript([]);
       resetUserMessageNav();
       break;
