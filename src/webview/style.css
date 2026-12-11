@@ -505,6 +505,7 @@ button.link-btn:hover {
 
 #transcript {
   flex: 1;
+  overflow-x: hidden;
   overflow-y: auto;
   padding: 8px;
   display: flex;
@@ -516,6 +517,261 @@ button.link-btn:hover {
 #transcript.transcript-behind-loader {
   pointer-events: none;
   user-select: none;
+}
+
+.session-home {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow-y: auto;
+  padding: 24px 16px 28px;
+  min-height: 0;
+}
+
+.session-home-inner {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 12px;
+  width: 100%;
+  max-width: 300px;
+}
+
+.session-home-watermark {
+  align-self: center;
+  font-size: 72px;
+  line-height: 1;
+  margin-bottom: -8px;
+  color: var(--vscode-foreground);
+  opacity: 0.12;
+  pointer-events: none;
+  user-select: none;
+}
+
+.session-home-welcome {
+  margin: -6px 0 0;
+  text-align: center;
+  font-size: 12px;
+  line-height: 1.35;
+  color: var(--vscode-descriptionForeground);
+}
+
+.session-home-shortcuts {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+}
+
+.session-home-shortcut {
+  display: grid;
+  grid-template-columns: 18px 1fr auto;
+  align-items: center;
+  gap: 8px;
+  padding: 2px 8px;
+  border-radius: 4px;
+  font-size: 12px;
+  line-height: 1.3;
+  color: var(--vscode-descriptionForeground);
+}
+
+.session-home-shortcut-icon {
+  font-size: 14px;
+  color: var(--vscode-icon-foreground, var(--vscode-foreground));
+  opacity: 0.75;
+}
+
+.session-home-shortcut-label {
+  min-width: 0;
+}
+
+.session-home-kbd-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.session-home-kbd {
+  display: inline-block;
+  min-width: 1.25em;
+  padding: 1px 5px;
+  font-family: var(--vscode-editor-font-family, ui-monospace, monospace);
+  font-size: 10px;
+  line-height: 1.25;
+  text-align: center;
+  border-radius: 4px;
+  border: 1px solid var(--vscode-widget-border, var(--vscode-panel-border));
+  background: var(--vscode-keybindingLabel-background, var(--vscode-editorWidget-background));
+  color: var(--vscode-keybindingLabel-foreground, var(--vscode-foreground));
+  box-shadow: 0 1px 0 var(--vscode-widget-shadow, rgba(0, 0, 0, 0.12));
+}
+
+.session-home-settings {
+  margin-top: 2px;
+}
+
+.session-home-block-label {
+  margin: 0 0 4px;
+  padding: 0 8px;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--vscode-descriptionForeground);
+}
+
+.session-home-usage-card {
+  padding-top: 0;
+}
+
+.session-home-usage-body {
+  padding: 8px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--vscode-widget-border, var(--vscode-panel-border));
+  background: var(--vscode-editorWidget-background, rgba(128, 128, 128, 0.08));
+}
+
+.session-home-usage-body[data-level="high"] .session-home-usage-bar-fill {
+  background: var(--vscode-inputValidation-errorBorder, #f14c4c);
+}
+
+.session-home-usage-body[data-level="mid"] .session-home-usage-bar-fill {
+  background: var(--vscode-inputValidation-warningBorder, #cca700);
+}
+
+.session-home-usage-body[data-level="low"] .session-home-usage-bar-fill,
+.session-home-usage-body[data-level="unknown"] .session-home-usage-bar-fill {
+  background: var(--vscode-progressBar-background, var(--vscode-focusBorder));
+}
+
+.session-home-usage-summary {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 8px;
+}
+
+.session-home-usage-headline {
+  font-size: 20px;
+  font-weight: 600;
+  line-height: 1.2;
+}
+
+.session-home-usage-caption {
+  font-size: 12px;
+  color: var(--vscode-descriptionForeground);
+  text-align: right;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.session-home-usage-bar {
+  height: 3px;
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--vscode-foreground) 12%, transparent);
+  overflow: hidden;
+  margin-bottom: 8px;
+}
+
+.session-home-usage-bar-fill {
+  height: 100%;
+  border-radius: 2px;
+  transition: width 0.2s ease;
+}
+
+.session-home-usage-detail {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--vscode-descriptionForeground);
+}
+
+.session-home-history {
+  padding-top: 2px;
+}
+
+.session-home-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+}
+
+.session-home-list-row {
+  display: grid;
+  grid-template-columns: 18px 1fr 14px;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 3px 8px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  font: inherit;
+  font-size: 12px;
+  line-height: 1.3;
+  color: var(--vscode-foreground);
+  text-align: left;
+  cursor: pointer;
+}
+
+.session-home-list-row:hover {
+  background: var(--vscode-list-hoverBackground);
+}
+
+.session-home-list-row:focus-visible {
+  outline: 1px solid var(--vscode-focusBorder);
+  outline-offset: -1px;
+}
+
+.session-home-list-icon {
+  font-size: 14px;
+  color: var(--vscode-icon-foreground, var(--vscode-foreground));
+  opacity: 0.9;
+}
+
+.session-home-list-text {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  min-width: 0;
+}
+
+.session-home-list-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.session-home-list-sub {
+  font-size: 10px;
+  line-height: 1.25;
+  color: var(--vscode-descriptionForeground);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.session-home-list-chevron {
+  font-size: 14px;
+  color: var(--vscode-descriptionForeground);
+  opacity: 0;
+  transition: opacity 0.12s ease;
+}
+
+.session-home-list-row:hover .session-home-list-chevron {
+  opacity: 0.7;
+}
+
+.session-home-list-empty {
+  margin: 2px 8px 0;
+  font-size: 11px;
+  color: var(--vscode-descriptionForeground);
 }
 
 .session-loader {
@@ -599,6 +855,8 @@ button.link-btn:hover {
   font-size: 13px;
   line-height: 1.5;
   word-wrap: break-word;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .item-user {
@@ -621,6 +879,8 @@ button.link-btn:hover {
 
 .user-text {
   white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .msg-contexts {
@@ -661,6 +921,12 @@ button.link-btn:hover {
 
 /* ------------------------------- markdown ------------------------------- */
 
+.md {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
 .md > :first-child {
   margin-top: 0;
 }
@@ -678,9 +944,15 @@ button.link-btn:hover {
   border: 1px solid var(--vscode-chat-requestCodeBorder, transparent);
   padding: 8px;
   border-radius: 4px;
+  max-width: 100%;
   overflow-x: auto;
   font-family: var(--vscode-editor-font-family);
   font-size: var(--vscode-editor-font-size);
+}
+
+.md img {
+  max-width: 100%;
+  height: auto;
 }
 
 .md code {
@@ -703,6 +975,18 @@ button.link-btn:hover {
 .md ol {
   margin: 0 0 8px;
   padding-left: 18px;
+}
+
+.md-table-scroll {
+  max-width: 100%;
+  overflow-x: auto;
+  margin-bottom: 8px;
+  -webkit-overflow-scrolling: touch;
+}
+
+.md-table-scroll table {
+  border-collapse: collapse;
+  margin-bottom: 0;
 }
 
 .md table {

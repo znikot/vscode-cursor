@@ -744,44 +744,38 @@ export class ChatController implements vscode.Disposable {
     await this.loadSessionInternal(sessionId, options);
   }
 
-  /** Prefer reopening workspace tabs; only `session/new` when none were open. */
+  /** Reopen persisted workspace tabs, or stay on the idle home when none are open. */
   private async openInitialSession(): Promise<void> {
     if (this.openTabIds.length === 0) {
-      const last = this.lastSessionId();
-      if (last) {
-        this.ensureOpenTab(last);
-      }
-    }
-    if (this.openTabIds.length > 0) {
-      const last = this.lastSessionId();
-      const target =
-        last && this.openTabIds.includes(last) ? last : this.openTabIds[this.openTabIds.length - 1]!;
-      this.log.info(`reopening workspace tab session ${target}`);
-      const localHistory = await this.cachedSnapshotFor(target);
-      if (localHistory) {
-        this.log.info(
-          `restored session ${target} from extension UI history (${localHistory.items.length} messages)`,
-        );
-        this.activateCachedSession(target, localHistory);
-        void this.loadSessionInternal(target, { silent: true }).catch((error) => {
-          this.log.warn(`background session refresh failed: ${errorMessage(error)}`);
-        });
-        return;
-      }
-      try {
-        await this.loadSessionInternal(target, { silent: true });
-      } catch (error) {
-        this.log.warn(`could not open saved tab session ${target}: ${errorMessage(error)}`);
-        const cached = await this.cachedSnapshotFor(target);
-        if (cached) {
-          this.activateCachedSession(target, cached, { warn: true });
-          return;
-        }
-        await this.createSession();
-      }
+      this.enterIdleHome();
       return;
     }
-    await this.createSession();
+    const last = this.lastSessionId();
+    const target =
+      last && this.openTabIds.includes(last) ? last : this.openTabIds[this.openTabIds.length - 1]!;
+    this.log.info(`reopening workspace tab session ${target}`);
+    const localHistory = await this.cachedSnapshotFor(target);
+    if (localHistory) {
+      this.log.info(
+        `restored session ${target} from extension UI history (${localHistory.items.length} messages)`,
+      );
+      this.activateCachedSession(target, localHistory);
+      void this.loadSessionInternal(target, { silent: true }).catch((error) => {
+        this.log.warn(`background session refresh failed: ${errorMessage(error)}`);
+      });
+      return;
+    }
+    try {
+      await this.loadSessionInternal(target, { silent: true });
+    } catch (error) {
+      this.log.warn(`could not open saved tab session ${target}: ${errorMessage(error)}`);
+      const cached = await this.cachedSnapshotFor(target);
+      if (cached) {
+        this.activateCachedSession(target, cached, { warn: true });
+        return;
+      }
+      await this.createSession();
+    }
   }
 
   private lastSessionId(): string | undefined {
@@ -1166,6 +1160,11 @@ export class ChatController implements vscode.Disposable {
 
   /** No open tabs — clear the chat surface without calling `session/new`. */
   private deactivateActiveSession(): void {
+    this.enterIdleHome();
+  }
+
+  /** Connected agent with no open session tab: show the idle home in the webview. */
+  private enterIdleHome(): void {
     this.sessionId = null;
     this.title = "New chat";
     this.usage = undefined;
@@ -1176,6 +1175,8 @@ export class ChatController implements vscode.Disposable {
     this.setSessionLoading(undefined);
     this.post({ type: "session", session: this.sessionSummary() });
     this.postState();
+    void this.refreshSessions();
+    void this.refreshPlanUsage();
   }
 
   async pickSession(): Promise<void> {

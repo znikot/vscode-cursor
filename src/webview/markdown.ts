@@ -6,11 +6,31 @@ marked.setOptions({ gfm: true, breaks: true });
 
 export function renderMarkdown(text: string): string {
   const html = marked.parse(linkifyMentions(text), { async: false }) as string;
-  return DOMPurify.sanitize(html, {
+  const sanitized = DOMPurify.sanitize(html, {
     FORBID_TAGS: ["style", "script", "iframe", "form", "input", "button"],
     FORBID_ATTR: ["style", "onerror", "onload"],
     ALLOWED_URI_REGEXP: /^(?:(?:https?|mailto):|[^a-z]|[a-z+.-]+(?:[^a-z+.\-:]|$))/i,
   });
+  return wrapMarkdownTables(sanitized);
+}
+
+/** Scroll wide GFM tables inside the bubble instead of widening the chat panel. */
+function wrapMarkdownTables(html: string): string {
+  if (!html.includes("<table")) {
+    return html;
+  }
+  const template = document.createElement("template");
+  template.innerHTML = html;
+  for (const table of template.content.querySelectorAll("table")) {
+    if (table.parentElement?.classList.contains("md-table-scroll")) {
+      continue;
+    }
+    const wrap = document.createElement("div");
+    wrap.className = "md-table-scroll";
+    table.replaceWith(wrap);
+    wrap.appendChild(table);
+  }
+  return template.innerHTML;
 }
 
 /** Beyond this length, cap markdown reparses while streaming (marked + DOMPurify each frame is costly). */

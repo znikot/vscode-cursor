@@ -37,7 +37,7 @@ export function renderChatHtml(webview: vscode.Webview, extensionUri: vscode.Uri
 </head>
 <body>
   <div id="app">
-    <header class="session-topbar">
+    <header class="session-topbar" id="sessionTopbar">
       <div class="session-topbar-tabs" id="sessionTabsWrap">
         <div id="sessionTabs" class="session-tabs" role="tablist" aria-orientation="horizontal"></div>
         <button type="button" class="ghost session-topbar-scroll session-topbar-scroll-left" id="sessionTabsLeft" title="Scroll left" aria-label="Scroll sessions left"><span class="codicon codicon-chevron-left"></span></button>
@@ -69,6 +69,49 @@ export function renderChatHtml(webview: vscode.Webview, extensionUri: vscode.Uri
             <div class="skel-row skel-assist"></div>
             <div class="skel-row skel-assist skel-short"></div>
           </div>
+        </div>
+      </div>
+      <div id="sessionHome" class="session-home hidden" aria-hidden="true">
+        <div class="session-home-inner">
+          <span class="session-home-watermark codicon codicon-sparkle" aria-hidden="true"></span>
+          <p class="session-home-welcome">在编辑器中与 Cursor 编程助手协作</p>
+          <ul class="session-home-shortcuts" aria-label="使用提示">
+            <li class="session-home-shortcut">
+              <span class="session-home-shortcut-icon codicon codicon-file" aria-hidden="true"></span>
+              <span class="session-home-shortcut-label">引用工作区文件</span>
+              <span class="session-home-kbd" aria-hidden="true">@</span>
+            </li>
+            <li class="session-home-shortcut">
+              <span class="session-home-shortcut-icon codicon codicon-book" aria-hidden="true"></span>
+              <span class="session-home-shortcut-label">斜杠命令</span>
+              <span class="session-home-kbd" aria-hidden="true">/</span>
+            </li>
+            <li class="session-home-shortcut">
+              <span class="session-home-shortcut-icon codicon codicon-send" aria-hidden="true"></span>
+              <span class="session-home-shortcut-label">发送消息</span>
+              <span class="session-home-kbd-group" aria-hidden="true"><span class="session-home-kbd">Enter</span></span>
+            </li>
+            <li class="session-home-shortcut">
+              <span class="session-home-shortcut-icon codicon codicon-ellipsis" aria-hidden="true"></span>
+              <span class="session-home-shortcut-label">换行</span>
+              <span class="session-home-kbd-group" aria-hidden="true"><span class="session-home-kbd">Shift</span><span class="session-home-kbd">Enter</span></span>
+            </li>
+          </ul>
+          <button type="button" class="session-home-list-row session-home-settings" id="sessionHomeSettings">
+            <span class="session-home-list-icon codicon codicon-gear" aria-hidden="true"></span>
+            <span class="session-home-list-text">
+              <span class="session-home-list-title">打开设置</span>
+            </span>
+            <span class="session-home-list-chevron codicon codicon-chevron-right" aria-hidden="true"></span>
+          </button>
+          <section class="session-home-usage-card" aria-labelledby="sessionHomeUsageHeading">
+            <h2 id="sessionHomeUsageHeading" class="session-home-block-label">当前用量</h2>
+            <div id="sessionHomeUsageBody" class="session-home-usage-body"></div>
+          </section>
+          <section class="session-home-history" aria-labelledby="sessionHomeRecentHeading">
+            <h2 id="sessionHomeRecentHeading" class="session-home-block-label">历史会话</h2>
+            <div id="sessionHomeRecentList" class="session-home-list" role="list"></div>
+          </section>
         </div>
       </div>
       <main id="transcript" role="log" aria-live="polite"></main>

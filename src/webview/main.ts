@@ -66,6 +66,10 @@ const $ = <T extends HTMLElement>(selector: string): T => {
 };
 
 const transcript = $("#transcript");
+const sessionHome = $("#sessionHome");
+const sessionHomeUsageBody = $("#sessionHomeUsageBody");
+const sessionHomeRecentList = $("#sessionHomeRecentList");
+const composerFooter = $<HTMLElement>("footer.composer");
 const transcriptAutoScroll = createTranscriptAutoScroll(transcript, TRANSCRIPT_UI_SCROLL_LOAD_PX);
 const sessionLoader = $("#sessionLoader");
 const sessionLoaderText = $("#sessionLoaderText");
@@ -83,6 +87,9 @@ const modelButton = $<HTMLButtonElement>("#modelButton");
 const modelMenu = $("#modelMenu");
 const fastButton = $<HTMLButtonElement>("#fast");
 const sessionMenu = $("#sessionMenu");
+const sessionTopbar = $("#sessionTopbar");
+const newButton = $<HTMLButtonElement>("#newButton");
+const sessionHomeSettings = $<HTMLButtonElement>("#sessionHomeSettings");
 const sessionTabsElement = $("#sessionTabs");
 const sessionTabsLeft = $<HTMLButtonElement>("#sessionTabsLeft");
 const sessionTabsRight = $<HTMLButtonElement>("#sessionTabsRight");
@@ -112,6 +119,7 @@ let mentionSearchTimer: ReturnType<typeof setTimeout> | undefined;
 let slashCommands: SlashCommand[] = [];
 let compactChat = false;
 let openTabs: OpenSessionTab[] = [];
+let recentSessions: { sessionId: string; title: string; updatedAt?: string }[] = [];
 let sessionTabTip: HTMLDivElement | undefined;
 /** Active session whose composer is shown; draft text is kept per session id. */
 let composerBoundSessionId: string | null | undefined;
@@ -248,6 +256,63 @@ function setUsagePctLabel(text: string): void {
   usagePct.textContent = text;
 }
 
+function simplifyUsagePoolName(name: string): string {
+  return name.replace(/\s*模型\s*$/u, "").trim() || name;
+}
+
+function formatPlanPoolsLine(pools: { name: string; percent: number }[]): string {
+  return pools.map((pool) => `${simplifyUsagePoolName(pool.name)}: ${Math.round(pool.percent)}%`).join("  ");
+}
+
+function usageDetailLines(usage: SessionUsage | undefined): string[] {
+  if (!usage) {
+    return [
+      "用量暂不可用",
+      "套餐用量需本机已登录 Cursor；会话上下文需 cursor-agent 通过 ACP 上报 usage_update。",
+    ];
+  }
+  const ratio = Math.min(1, Math.max(0, usage.used / usage.size));
+  const pct = Math.round(ratio * 100);
+  const lines: string[] = [];
+  if (usage.kind === "plan") {
+    lines.push(usage.planUnlimited ? "套餐: 不限量" : `套餐用量: ${pct}%`);
+    const pools = usage.planPools ?? [];
+    if (pools.length > 0) {
+      lines.push(formatPlanPoolsLine(pools));
+    } else if (!usage.planUnlimited) {
+      lines.push(`本周期: ${pct}%`);
+    }
+  } else {
+    const remaining = Math.max(0, usage.size - usage.used);
+    lines.push(`上下文: ${pct}%`);
+    lines.push(`${formatTokenCount(usage.used)} / ${formatTokenCount(usage.size)} tokens`);
+    lines.push(`剩余 ${formatTokenCount(remaining)}`);
+  }
+  if (usage.cost) {
+    lines.push(`会话费用: ${usage.cost.amount} ${usage.cost.currency}`);
+  }
+  return lines;
+}
+
+function usageHeadline(usage: SessionUsage | undefined): string {
+  if (!usage) {
+    return "—";
+  }
+  if (usage.planUnlimited) {
+    return "∞";
+  }
+  const pct = Math.round((usage.used / usage.size) * 100);
+  return `${pct}%`;
+}
+
+function usageLevel(usage: SessionUsage | undefined): "unknown" | "low" | "mid" | "high" {
+  if (!usage) {
+    return "unknown";
+  }
+  const pct = Math.round((usage.used / usage.size) * 100);
+  return pct >= 90 ? "high" : pct >= 70 ? "mid" : "low";
+}
+
 function renderUsageRing(usage: SessionUsage | undefined, connected: boolean): void {
   if ((!connected && !usage) || !usageRingFill) {
     usageWrap.classList.add("hidden");
@@ -262,10 +327,7 @@ function renderUsageRing(usage: SessionUsage | undefined, connected: boolean): v
     usageWrap.dataset.level = "low";
     usageRingFill.style.strokeDashoffset = String(USAGE_RING_LEN * 0.85);
     setUsagePctLabel("…");
-    const lines = [
-      "用量暂不可用",
-      "套餐用量需本机已登录 Cursor；会话上下文需 cursor-agent 通过 ACP 上报 usage_update。",
-    ];
+    const lines = usageDetailLines(undefined);
     usageTip.innerHTML = lines.map((line) => `<div>${escapeHtml(line)}</div>`).join("");
     usageWrap.title = lines.join("\n");
     return;
@@ -274,29 +336,115 @@ function renderUsageRing(usage: SessionUsage | undefined, connected: boolean): v
   const ratio = Math.min(1, Math.max(0, usage.used / usage.size));
   const pct = Math.round(ratio * 100);
   usageRingFill.style.strokeDashoffset = String(USAGE_RING_LEN * (1 - ratio));
-  usageWrap.dataset.level = pct >= 90 ? "high" : pct >= 70 ? "mid" : "low";
+  usageWrap.dataset.level = usageLevel(usage);
   setUsagePctLabel(usage.planUnlimited ? "∞" : `${pct}%`);
-
-  const lines: string[] = [];
-  if (usage.kind === "plan") {
-    lines.push(usage.planUnlimited ? "套餐: 不限量" : `套餐用量: ${pct}%`);
-    for (const pool of usage.planPools ?? []) {
-      lines.push(`${pool.name}: ${Math.round(pool.percent)}%`);
-    }
-    if (!usage.planUnlimited && (usage.planPools?.length ?? 0) === 0) {
-      lines.push(`本周期: ${pct}%`);
-    }
-  } else {
-    const remaining = Math.max(0, usage.size - usage.used);
-    lines.push(`上下文: ${pct}%`);
-    lines.push(`${formatTokenCount(usage.used)} / ${formatTokenCount(usage.size)} tokens`);
-    lines.push(`剩余 ${formatTokenCount(remaining)}`);
-  }
-  if (usage.cost) {
-    lines.push(`会话费用: ${usage.cost.amount} ${usage.cost.currency}`);
-  }
+  const lines = usageDetailLines(usage);
   usageTip.innerHTML = lines.map((line) => `<div>${escapeHtml(line)}</div>`).join("");
   usageWrap.title = lines.join("\n");
+}
+
+function renderSessionHomeUsage(usage: SessionUsage | undefined): void {
+  const level = usageLevel(usage);
+  const headline = usageHeadline(usage);
+  const lines = usageDetailLines(usage);
+  const ratio = usage ? Math.min(1, Math.max(0, usage.used / usage.size)) : 0;
+  const bar =
+    usage && !usage.planUnlimited
+      ? `<div class="session-home-usage-bar" role="presentation"><div class="session-home-usage-bar-fill" style="width:${Math.round(ratio * 100)}%"></div></div>`
+      : "";
+  sessionHomeUsageBody.dataset.level = level;
+  sessionHomeUsageBody.innerHTML = `<div class="session-home-usage-summary">
+      <span class="session-home-usage-headline">${escapeHtml(headline)}</span>
+      <span class="session-home-usage-caption">${escapeHtml(lines[0] ?? "")}</span>
+    </div>${bar}<p class="session-home-usage-detail">${lines
+    .slice(lines[0] ? 1 : 0)
+    .map((line) => escapeHtml(line))
+    .join("<br />")}</p>`;
+}
+
+function createSessionHomeListRow(options: {
+  icon: string;
+  title: string;
+  subtitle?: string;
+  action?: string;
+  onClick: () => void;
+}): HTMLButtonElement {
+  const row = document.createElement("button");
+  row.type = "button";
+  row.className = "session-home-list-row";
+  row.setAttribute("role", "listitem");
+  if (options.action) {
+    row.dataset.action = options.action;
+  }
+  row.innerHTML = `<span class="session-home-list-icon codicon codicon-${options.icon}" aria-hidden="true"></span>
+    <span class="session-home-list-text">
+      <span class="session-home-list-title">${escapeHtml(options.title)}</span>
+      ${options.subtitle ? `<span class="session-home-list-sub">${escapeHtml(options.subtitle)}</span>` : ""}
+    </span>
+    <span class="session-home-list-chevron codicon codicon-chevron-right" aria-hidden="true"></span>`;
+  row.addEventListener("click", options.onClick);
+  return row;
+}
+
+function formatSessionUpdatedAt(iso: string | undefined): string {
+  if (!iso) {
+    return "";
+  }
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) {
+    return "";
+  }
+  return date.toLocaleString();
+}
+
+function renderSessionHomeRecent(): void {
+  sessionHomeRecentList.textContent = "";
+  sessionHomeRecentList.appendChild(
+    createSessionHomeListRow({
+      icon: "add",
+      title: "新建会话",
+      action: "new",
+      onClick: () => post({ type: "newSession" }),
+    }),
+  );
+  const entries = recentSessions.slice(0, 5);
+  for (const entry of entries) {
+    sessionHomeRecentList.appendChild(
+      createSessionHomeListRow({
+        icon: "comment-discussion",
+        title: entry.title,
+        subtitle: formatSessionUpdatedAt(entry.updatedAt) || undefined,
+        onClick: () => post({ type: "loadSession", sessionId: entry.sessionId, forceReload: true }),
+      }),
+    );
+  }
+  if (entries.length === 0) {
+    const empty = document.createElement("p");
+    empty.className = "session-home-list-empty";
+    empty.textContent = "还没有已保存的会话";
+    sessionHomeRecentList.appendChild(empty);
+  }
+}
+
+function renderSessionHome(): void {
+  renderSessionHomeUsage(session?.usage);
+  renderSessionHomeRecent();
+}
+
+function showIdleHome(): boolean {
+  return openTabs.length === 0 && hostSessionLoading === undefined;
+}
+
+function updateSessionLayout(): void {
+  const idle = showIdleHome();
+  composerFooter.classList.toggle("hidden", idle);
+  sessionTopbar.classList.toggle("hidden", idle);
+  sessionHome.classList.toggle("hidden", !idle);
+  sessionHome.setAttribute("aria-hidden", idle ? "false" : "true");
+  transcript.classList.toggle("hidden", idle);
+  if (idle) {
+    renderSessionHome();
+  }
 }
 
 function isEditWithDiffs(item: Extract<ChatItem, { kind: "tool" }>): boolean {
@@ -1061,6 +1209,7 @@ function refreshSessionLoaderOverlay(hasError = false): void {
     sessionLoader.classList.add("hidden");
     sessionLoader.setAttribute("aria-busy", "false");
     transcript.classList.remove("transcript-behind-loader");
+    updateSessionLayout();
     return;
   }
   const label = hostSessionLoading ?? (hostConnecting ? "Connecting to agent…" : undefined);
@@ -1068,12 +1217,14 @@ function refreshSessionLoaderOverlay(hasError = false): void {
     sessionLoader.classList.add("hidden");
     sessionLoader.setAttribute("aria-busy", "false");
     transcript.classList.remove("transcript-behind-loader");
+    updateSessionLayout();
     return;
   }
   sessionLoader.classList.remove("hidden");
   sessionLoader.setAttribute("aria-busy", "true");
   sessionLoaderText.textContent = label;
   transcript.classList.add("transcript-behind-loader");
+  updateSessionLayout();
 }
 
 let composerDraftSaveTimer: ReturnType<typeof setTimeout> | undefined;
@@ -1262,6 +1413,7 @@ function renderOpenTabs(tabs: OpenSessionTab[]): void {
   scrollSessionTabIntoView(active);
   pinRootScrollTop();
   updateSessionTabsScrollButtons();
+  updateSessionLayout();
 }
 
 function renderSession(next: SessionSummary): void {
@@ -1290,6 +1442,9 @@ function renderSession(next: SessionSummary): void {
   const fastSupported = next.fastSupported === true || next.fast !== undefined;
   fastButton.classList.toggle("hidden", !fastSupported);
   renderUsageRing(next.usage, next.connected);
+  if (showIdleHome()) {
+    renderSessionHomeUsage(next.usage);
+  }
   fastButton.classList.toggle("active", next.fast === true);
   fastButton.title = next.fast === true ? "Fast mode: on" : "Fast mode: off";
   slashCommands = next.slashCommands ?? [];
@@ -1507,6 +1662,10 @@ banner.addEventListener("click", (event) => {
 });
 
 function renderSessions(sessions: { sessionId: string; title: string; updatedAt?: string }[]): void {
+  recentSessions = sessions;
+  if (showIdleHome()) {
+    renderSessionHomeRecent();
+  }
   sessionMenu.textContent = "";
   const newRow = document.createElement("button");
   newRow.className = "menu-row";
@@ -1951,6 +2110,7 @@ $("#sessionsButton").addEventListener("click", () => {
   sessionMenu.classList.toggle("hidden");
 });
 $("#newButton").addEventListener("click", () => post({ type: "newSession" }));
+sessionHomeSettings.addEventListener("click", () => post({ type: "openSettings" }));
 $("#settingsButton").addEventListener("click", () => post({ type: "openSettings" }));
 
 sessionTabsLeft.addEventListener("click", () => {
@@ -2241,4 +2401,9 @@ resetUserMessageNav();
 setBusy(false);
 syncComposerEmptyState(input);
 resizeComposer(input);
-input.focus();
+updateSessionLayout();
+if (showIdleHome()) {
+  sessionHomeRecentList.querySelector<HTMLButtonElement>(".session-home-list-row")?.focus();
+} else {
+  input.focus();
+}

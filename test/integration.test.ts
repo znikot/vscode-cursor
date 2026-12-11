@@ -119,6 +119,17 @@ function prompts(): any[] {
     .map((line) => JSON.parse(line));
 }
 
+async function waitForConnectedSession(webview: ReturnType<typeof makeWebview>): Promise<void> {
+  await waitFor(() => {
+    const state = lastState(webview);
+    return Boolean(state && !state.connecting);
+  }, "agent transport to finish connecting");
+  if (!lastState(webview)?.session?.connected) {
+    webview.send({ type: "newSession" });
+  }
+  await waitFor(() => Boolean(lastState(webview)?.session?.connected), "session to become connected");
+}
+
 function fakeEditor(filePath: string, text: string, languageId = "typescript") {
   const document = {
     uri: vscodeStub.Uri.file(filePath),
@@ -138,7 +149,9 @@ function fakeEditor(filePath: string, text: string, languageId = "typescript") {
 test("restoring the last session does not deadlock startup", async (t) => {
   t.diagnostic("regression: connect() used to await loadSession() which awaited ensureReady()/connect()");
   settings.restoreLastSession = true;
-  state.workspaceState.set(`cursorAgent.lastSession:file://${workspaceDir}`, "session-1");
+  const workspaceKey = `file://${workspaceDir}`;
+  state.workspaceState.set(`cursorAgent.lastSession:${workspaceKey}`, "session-1");
+  state.workspaceState.set(`cursorAgent.openTabs:${workspaceKey}`, ["session-1"]);
 
   const restoreGlobalStorage = mkdtempSync(path.join(tmpdir(), "cursor-agent-global-restore-"));
   const restoreContext = {
@@ -165,7 +178,6 @@ test("restoring the last session does not deadlock startup", async (t) => {
     disposable.dispose();
   }
   settings.restoreLastSession = false;
-  const workspaceKey = `file://${workspaceDir}`;
   void vscodeStub.workspace.workspaceState.update(`cursorAgent.lastSession:${workspaceKey}`, undefined);
   void vscodeStub.workspace.workspaceState.update(`cursorAgent.openTabs:${workspaceKey}`, undefined);
 });
@@ -198,7 +210,7 @@ test("Cursor Agent chat end-to-end over ACP", async (t) => {
   assert.match(webview.html, /webview\.js/, "the webview should load the bundled script");
 
   await t.test("connects and creates a session with modes and models", async () => {
-    await waitFor(() => Boolean(lastState(webview)?.session?.connected), "session to become connected");
+    await waitForConnectedSession(webview);
     const session = lastState(webview).session;
     assert.equal(session.modes.length, 3);
     assert.deepEqual(

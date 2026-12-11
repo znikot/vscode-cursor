@@ -12,7 +12,7 @@ const requireFromTest = createRequire(path.join(process.cwd(), "test", "index.js
 
 const html = `<!DOCTYPE html><html><body>
   <div id="app">
-    <header class="session-topbar">
+    <header class="session-topbar" id="sessionTopbar">
       <div class="session-topbar-tabs" id="sessionTabsWrap">
         <div id="sessionTabs" class="session-tabs"></div>
         <button type="button" class="ghost session-topbar-scroll session-topbar-scroll-left" id="sessionTabsLeft"></button>
@@ -42,6 +42,13 @@ const html = `<!DOCTYPE html><html><body>
             <div class="skel-row skel-assist"></div>
             <div class="skel-row skel-assist skel-short"></div>
           </div>
+        </div>
+      </div>
+      <div id="sessionHome" class="session-home hidden" aria-hidden="true">
+        <div class="session-home-inner">
+          <button type="button" class="session-home-list-row" id="sessionHomeSettings">Settings</button>
+          <div id="sessionHomeUsageBody" class="session-home-usage-body"></div>
+          <div id="sessionHomeRecentList" class="session-home-list" role="list"></div>
         </div>
       </div>
       <main id="transcript"></main>
@@ -282,6 +289,21 @@ test("renders markdown, tool cards, permission options and contexts", async () =
   assert.equal(permission!.querySelectorAll(".perm-btn").length, 2);
 
   assert.match(document.querySelector(".notice.warn")!.textContent ?? "", /careful/);
+});
+
+test("markdown tables scroll inside the message instead of widening the panel", async () => {
+  host({
+    type: "item.add",
+    item: {
+      kind: "assistant",
+      id: "table-msg",
+      text: "| Column A | Column B |\n| --- | --- |\n| one | two |",
+      streaming: false,
+      at: 9,
+    },
+  });
+  await tick();
+  assert.ok(transcript.querySelector(".md-table-scroll table"), "tables should be wrapped for local scroll");
 });
 
 test("streams deltas into the assistant message and updates tool status", async () => {
@@ -780,4 +802,55 @@ test("@ in the composer opens an in-chat file search", async () => {
 test("clearing removes the transcript", async () => {
   host({ type: "cleared" });
   assert.equal(transcript.children.length, 0);
+});
+
+test("idle home hides the composer and shows usage with recent sessions", async () => {
+  host({
+    type: "state",
+    state: {
+      session: {
+        ...emptySession,
+        sessionId: null,
+        connected: false,
+        usage: {
+          used: 42,
+          size: 100,
+          kind: "plan",
+          planPools: [
+            { name: "Cursor 模型", percent: 40 },
+            { name: "其他模型", percent: 42 },
+          ],
+        },
+      },
+      items: [],
+      busy: false,
+      contexts: [],
+      sessions: [
+        { sessionId: "session-a", title: "Alpha chat", updatedAt: "2025-06-01T12:00:00Z" },
+        { sessionId: "session-b", title: "Beta chat" },
+      ],
+      openTabs: [],
+      connecting: false,
+      compactChat: false,
+    },
+  });
+  await tick();
+
+  assert.ok(document.querySelector("footer.composer")!.classList.contains("hidden"), "composer hidden without tabs");
+  assert.ok(document.querySelector("#sessionTopbar")!.classList.contains("hidden"), "top bar hidden on idle home");
+  const home = document.querySelector<HTMLElement>("#sessionHome")!;
+  assert.ok(!home.classList.contains("hidden"), "idle home visible");
+  const usageText = document.querySelector("#sessionHomeUsageBody")!.textContent ?? "";
+  assert.match(usageText, /42%/);
+  assert.match(usageText, /Cursor: 40%/);
+  assert.match(usageText, /其他: 42%/);
+  assert.ok(!usageText.includes("模型"), "pool labels drop 模型");
+  const rows = home.querySelectorAll("#sessionHomeRecentList .session-home-list-row");
+  assert.equal(rows.length, 3, "new session row plus two history rows");
+  (rows[0] as HTMLButtonElement).click();
+  assert.deepEqual(posted.at(-1), { type: "newSession" });
+  (rows[1] as HTMLButtonElement).click();
+  assert.deepEqual(posted.at(-1), { type: "loadSession", sessionId: "session-a", forceReload: true });
+  document.querySelector<HTMLButtonElement>("#sessionHomeSettings")!.click();
+  assert.deepEqual(posted.at(-1), { type: "openSettings" });
 });
