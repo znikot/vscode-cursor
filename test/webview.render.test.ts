@@ -705,6 +705,26 @@ test("fast toggle reflects the model parameter and reports changes", async () =>
   assert.ok(fastButton.classList.contains("hidden"), "no fast parameter means no toggle");
 });
 
+test("@ mention Enter does not pick a file while IME is composing", async () => {
+  const input = document.querySelector<HTMLDivElement>("#input")!;
+  const mentionMenu = document.querySelector<HTMLDivElement>("#mentionMenu")!;
+  const before = posted.length;
+  input.textContent = "see @src";
+  input.classList.remove("is-empty");
+  host({
+    type: "fileSearchResults",
+    requestId: 0,
+    files: [{ path: "/ws/src/foo.ts", label: "foo.ts", description: "src/foo.ts" }],
+  });
+  await tick();
+  assert.ok(!mentionMenu.classList.contains("hidden"));
+  input.dispatchEvent(
+    new dom.window.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true, isComposing: true }),
+  );
+  assert.ok(!posted.slice(before).some((message) => message.type === "selectMention"), "IME Enter must not pick");
+  assert.ok(!mentionMenu.classList.contains("hidden"), "menu stays open during IME composition");
+});
+
 test("@ in the composer opens an in-chat file search", async () => {
   const input = document.querySelector<HTMLDivElement>("#input")!;
   const before = posted.length;

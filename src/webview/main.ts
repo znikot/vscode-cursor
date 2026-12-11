@@ -2040,7 +2040,7 @@ input.addEventListener("keydown", (event) => {
     renderCommandResults(commandResults);
     return;
   }
-  if (commandOpen && event.key === "Enter" && !event.shiftKey && commandResults.length > 0) {
+  if (commandOpen && event.key === "Enter" && !event.shiftKey && !event.isComposing && commandResults.length > 0) {
     event.preventDefault();
     const entry = commandResults[commandActiveIndex];
     if (entry) {
@@ -2053,7 +2053,7 @@ input.addEventListener("keydown", (event) => {
     hideCommandMenu();
     return;
   }
-  if (mentionOpen && event.key === "Tab" && mentionResults.length > 0) {
+  if (mentionOpen && event.key === "Tab" && !event.isComposing && mentionResults.length > 0) {
     event.preventDefault();
     event.stopPropagation();
     const file = mentionResults[mentionActiveIndex];
@@ -2064,7 +2064,7 @@ input.addEventListener("keydown", (event) => {
     }
     return;
   }
-  if (mentionOpen && event.key === "Enter" && !event.shiftKey && mentionResults.length > 0) {
+  if (mentionOpen && event.key === "Enter" && !event.shiftKey && !event.isComposing && mentionResults.length > 0) {
     event.preventDefault();
     const file = mentionResults[mentionActiveIndex];
     if (file?.isDirectory) {

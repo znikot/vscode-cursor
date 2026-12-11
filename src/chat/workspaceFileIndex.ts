@@ -1,13 +1,6 @@
 import * as path from "node:path";
 import type { FileSearchEntry } from "./protocol.ts";
 
-/** Passed to `workspace.findFiles` as `exclude` (glob). */
-export const WORKSPACE_FILE_SEARCH_EXCLUDE =
-  "**/{node_modules,.git,dist,out,build,.next,.turbo,coverage,.venv,venv,__pycache__,.cache,target}/**";
-
-/** Max files `findFiles` may return when building the index. */
-export const WORKSPACE_FILE_INDEX_LIMIT = 20_000;
-
 /** Max rows returned to the @ mention menu per request. */
 export const WORKSPACE_FILE_SEARCH_RESULT_LIMIT = 80;
 
@@ -26,6 +19,10 @@ const SKIP_DIR_NAMES = new Set([
   ".cache",
   "target",
 ]);
+
+export function isSkippedWorkspaceDirName(name: string): boolean {
+  return SKIP_DIR_NAMES.has(name);
+}
 
 export interface MentionFileSearchParams {
   query: string;

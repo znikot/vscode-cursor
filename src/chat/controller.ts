@@ -48,12 +48,13 @@ import {
   withFastParam,
 } from "./modelId.ts";
 import { chipToPromptSection, diagnosticsChip, fileChip, selectionChip } from "./context.ts";
+import { WORKSPACE_FILE_SEARCH_RESULT_LIMIT } from "./workspaceFileIndex.ts";
 import {
-  directoryPathsFromFiles,
-  filterWorkspaceEntries,
-  WORKSPACE_FILE_INDEX_LIMIT,
-  WORKSPACE_FILE_SEARCH_EXCLUDE,
-} from "./workspaceFileIndex.ts";
+  buildMentionSearchEntries,
+  entriesForOpenTabPaths,
+  shouldListWorkspaceName,
+  sortDirectoryListingEntries,
+} from "./workspaceFileSearch.ts";
 import { stripCursorHarnessMarkup } from "./transcriptSanitize.ts";
 import { fetchCursorPlanUsage, readCursorSessionToken } from "../cursor/planUsage.ts";
 import {
@@ -92,6 +93,30 @@ const PERSIST_SNAPSHOT_DEBOUNCE_MS = 800;
 
 const READ_ONLY_KINDS = new Set(["read", "search", "fetch", "think"]);
 
+function newerTabUpdatedAt(a?: string, b?: string): string | undefined {
+  if (!a) {
+    return b;
+  }
+  if (!b) {
+    return a;
+  }
+  return Date.parse(a) >= Date.parse(b) ? a : b;
+}
+
+function latestTranscriptActivityMs(items: ChatItem[]): number | undefined {
+  let max: number | undefined;
+  for (const item of items) {
+    if (item.kind !== "user" && item.kind !== "assistant") {
+      continue;
+    }
+    const at = item.at;
+    if (typeof at === "number" && (max === undefined || at > max)) {
+      max = at;
+    }
+  }
+  return max;
+}
+
 /** ACP mode does not retry transport errors; the extension retries before surfacing them. */
 const AGENT_TRANSPORT_RETRY_ATTEMPTS = 3;
 const AGENT_TRANSPORT_RETRY_DELAY_MS = 1500;
@@ -117,9 +142,6 @@ export class ChatController implements vscode.Disposable {
   private planUsage: SessionUsage | undefined;
   private planUsageRefresh: ReturnType<typeof setInterval> | undefined;
   private planUsageInFlight = false;
-  private workspaceFileCache:
-    | { fetchedAt: number; files: FileSearchEntry[]; directories: FileSearchEntry[] }
-    | undefined;
   private items: ChatItem[] = [];
   private readonly itemById = new Map<string, ChatItem>();
   private readonly toolByCallId = new Map<string, string>();
@@ -435,6 +457,7 @@ export class ChatController implements vscode.Disposable {
   }
 
   private setBusy(busy: boolean): void {
+    const wasBusy = this.busy;
     if (this.sessionId) {
       this.busyBySession.set(this.sessionId, busy);
     }
@@ -443,6 +466,9 @@ export class ChatController implements vscode.Disposable {
       return;
     }
     this.busy = busy;
+    if (wasBusy && !busy && this.sessionId) {
+      this.touchTabUpdatedAt(this.sessionId);
+    }
     this.post({ type: "busy", busy });
     this.postOpenTabs();
     void vscode.commands.executeCommand("setContext", "cursorAgent.busy", busy);
@@ -497,6 +523,34 @@ export class ChatController implements vscode.Disposable {
       workspace: workspaceCwd(),
     });
     this.busyBySession.set(sessionId, this.busy);
+  }
+
+  /** Last user/assistant activity time shown in the session tab hover tooltip. */
+  private touchTabUpdatedAt(sessionId: string, atMs: number = Date.now()): void {
+    const iso = new Date(atMs).toISOString();
+    const meta = this.tabMeta.get(sessionId);
+    if (meta?.updatedAt && Date.parse(meta.updatedAt) >= atMs) {
+      return;
+    }
+    if (sessionId === this.sessionId) {
+      const existing = this.tabMeta.get(sessionId);
+      this.tabMeta.set(sessionId, {
+        title: this.title,
+        openedAt: existing?.openedAt ?? Date.now(),
+        updatedAt: iso,
+        model: this.model,
+        mode: this.mode,
+        ...(this.usage ? { usage: this.usage } : {}),
+        workspace: workspaceCwd(),
+      });
+      this.postOpenTabs();
+      return;
+    }
+    if (!meta) {
+      return;
+    }
+    this.tabMeta.set(sessionId, { ...meta, updatedAt: iso });
+    this.postOpenTabs();
   }
 
   private ensureOpenTab(sessionId: string, title?: string): void {
@@ -655,6 +709,12 @@ export class ChatController implements vscode.Disposable {
     this.ensureOpenTab(sessionId);
     this.persistSession(sessionId);
     this.setBusy(this.busyBySession.get(sessionId) ?? false);
+    const activityMs = latestTranscriptActivityMs(this.items);
+    if (activityMs !== undefined) {
+      this.touchTabUpdatedAt(sessionId, activityMs);
+    } else {
+      this.syncCurrentTabMeta();
+    }
     this.postOpenTabs();
     this.postState();
     this.scheduleSessionsListRefresh();
@@ -734,7 +794,7 @@ export class ChatController implements vscode.Disposable {
     if (forceReconnect) {
       this.disposeClient();
     }
-    if (this.client && this.sessionId) {
+    if (this.client) {
       return true;
     }
     if (this.connectPromise) {
@@ -1098,11 +1158,21 @@ export class ChatController implements vscode.Disposable {
       });
       return;
     }
-    void this.createSession()
-      .then(() => this.postState())
-      .catch((error) => {
-        this.fail(`Could not create a session: ${errorMessage(error)}`);
-      });
+    this.deactivateActiveSession();
+  }
+
+  /** No open tabs — clear the chat surface without calling `session/new`. */
+  private deactivateActiveSession(): void {
+    this.sessionId = null;
+    this.title = "New chat";
+    this.usage = undefined;
+    this.resolvePermissions(null);
+    this.resetTranscript();
+    this.setBusy(false);
+    this.persistSession(null);
+    this.setSessionLoading(undefined);
+    this.post({ type: "session", session: this.sessionSummary() });
+    this.postState();
   }
 
   async pickSession(): Promise<void> {
@@ -1160,13 +1230,14 @@ export class ChatController implements vscode.Disposable {
         continue;
       }
       const meta = this.tabMeta.get(entry.sessionId);
-      if (meta?.title === title) {
+      const updatedAt = newerTabUpdatedAt(meta?.updatedAt, entry.updatedAt);
+      if (meta?.title === title && updatedAt === meta?.updatedAt) {
         continue;
       }
       this.tabMeta.set(entry.sessionId, {
         title,
         openedAt: meta?.openedAt ?? Date.now(),
-        ...(meta?.updatedAt ? { updatedAt: meta.updatedAt } : {}),
+        ...(updatedAt ? { updatedAt } : {}),
         ...(meta?.model ? { model: meta.model, mode: meta.mode } : {}),
         ...(meta?.usage ? { usage: meta.usage } : {}),
         workspace: meta?.workspace ?? workspaceCwd(),
@@ -1495,6 +1566,7 @@ export class ChatController implements vscode.Disposable {
       at: Date.now(),
     };
     this.appendItem(userItem);
+    this.touchTabUpdatedAt(sessionId);
 
     if (this.title === "New chat") {
       this.title = prompt.length > 60 ? `${prompt.slice(0, 57)}…` : prompt;
@@ -2445,44 +2517,6 @@ export class ChatController implements vscode.Disposable {
     });
   }
 
-  private async ensureWorkspaceFileIndex(): Promise<{
-    files: FileSearchEntry[];
-    directories: FileSearchEntry[];
-  }> {
-    const now = Date.now();
-    if (this.workspaceFileCache && now - this.workspaceFileCache.fetchedAt < 30_000) {
-      return this.workspaceFileCache;
-    }
-    const paths = await vscode.workspace.findFiles(
-      "**/*",
-      WORKSPACE_FILE_SEARCH_EXCLUDE,
-      WORKSPACE_FILE_INDEX_LIMIT,
-    );
-    const root = this.workspaceRootUri();
-    const files = paths.map((uri) => {
-      const entry = this.fileSearchEntry(uri, false);
-      if (root) {
-        entry.description = pathRelativeToWorkspaceRoot(root.fsPath, uri.fsPath);
-      }
-      return entry;
-    });
-    let directories: FileSearchEntry[] = [];
-    if (root) {
-      const dirRels = directoryPathsFromFiles(
-        root.fsPath,
-        paths.map((uri) => uri.fsPath),
-      );
-      directories = dirRels.map((rel) => {
-        const uri = vscode.Uri.joinPath(root, ...rel.split("/"));
-        const entry = this.fileSearchEntry(uri, true);
-        entry.description = rel;
-        return entry;
-      });
-    }
-    this.workspaceFileCache = { fetchedAt: now, files, directories };
-    return this.workspaceFileCache;
-  }
-
   private fileSearchEntry(uri: vscode.Uri, isDirectory: boolean): FileSearchEntry {
     const mapper = this.webviewUriMapper;
     const icon = mapper ? resolveFileIconView(uri, isDirectory, mapper) : undefined;
@@ -2500,8 +2534,29 @@ export class ChatController implements vscode.Disposable {
     return cwd ? vscode.Uri.file(cwd) : vscode.workspace.workspaceFolders?.[0]?.uri;
   }
 
-  private shouldSkipBrowseName(name: string): boolean {
-    return name === "node_modules" || name === ".git" || name === "dist" || name === "out" || name === "build";
+  private async listWorkspaceDirectory(relativeDirectory: string): Promise<FileSearchEntry[]> {
+    const root = this.workspaceRootUri();
+    if (!root) {
+      return [];
+    }
+    const relative = normalizeBrowseDirectory(root.fsPath, relativeDirectory);
+    const target = relative.length > 0 ? vscode.Uri.joinPath(root, ...relative.split("/")) : root;
+    try {
+      const listing = await vscode.workspace.fs.readDirectory(target);
+      const entries = listing
+        .filter(([name]) => shouldListWorkspaceName(name))
+        .map(([name, fileType]) => {
+          const uri = vscode.Uri.joinPath(target, name);
+          const isDirectory = fileType === vscode.FileType.Directory;
+          const entry = this.fileSearchEntry(uri, isDirectory);
+          entry.description = pathRelativeToWorkspaceRoot(root.fsPath, uri.fsPath);
+          return entry;
+        });
+      return sortDirectoryListingEntries(entries);
+    } catch (error) {
+      this.log.warn(`list ${relative || "."} failed: ${errorMessage(error)}`);
+      return [];
+    }
   }
 
   async browseWorkspaceFiles(directory: string, requestId: number): Promise<void> {
@@ -2517,30 +2572,7 @@ export class ChatController implements vscode.Disposable {
       return;
     }
     const relative = normalizeBrowseDirectory(root.fsPath, directory);
-    const target = relative.length > 0 ? vscode.Uri.joinPath(root, ...relative.split("/")) : root;
-    let entries: FileSearchEntry[] = [];
-    try {
-      const listing = await vscode.workspace.fs.readDirectory(target);
-      entries = listing
-        .filter(([name]) => !this.shouldSkipBrowseName(name) && !name.startsWith("."))
-        .map(([name, fileType]) => {
-          const uri = vscode.Uri.joinPath(target, name);
-          const isDirectory = fileType === vscode.FileType.Directory;
-          const entry = this.fileSearchEntry(uri, isDirectory);
-          entry.description = pathRelativeToWorkspaceRoot(root.fsPath, uri.fsPath);
-          return entry;
-        })
-        .sort((a, b) => {
-          const aDir = Boolean(a.isDirectory);
-          const bDir = Boolean(b.isDirectory);
-          if (aDir !== bDir) {
-            return aDir ? 1 : -1;
-          }
-          return a.label.localeCompare(b.label);
-        });
-    } catch (error) {
-      this.log.warn(`browse ${relative || "."} failed: ${errorMessage(error)}`);
-    }
+    const entries = await this.listWorkspaceDirectory(relative);
     const parentDirectory =
       relative.length === 0
         ? null
@@ -2584,20 +2616,35 @@ export class ChatController implements vscode.Disposable {
   }
 
   async searchWorkspaceFiles(query: string, requestId: number): Promise<void> {
-    const { files, directories } = await this.ensureWorkspaceFileIndex();
     const root = this.workspaceRootUri();
     const openPaths = this.openWorkspaceFileTabPaths();
-    const entries = filterWorkspaceEntries(files, directories, {
-      query,
-      prioritizedOpenPaths: openPaths,
-      createEntryForPath: (fsPath) => {
-        const entry = this.fileSearchEntry(vscode.Uri.file(fsPath), false);
-        if (root) {
-          entry.description = pathRelativeToWorkspaceRoot(root.fsPath, fsPath);
-        }
-        return entry;
-      },
-    });
+    const needle = query.trim();
+    const createEntry = (fsPath: string, isDirectory: boolean): FileSearchEntry => {
+      const entry = this.fileSearchEntry(vscode.Uri.file(fsPath), isDirectory);
+      if (root) {
+        entry.description = pathRelativeToWorkspaceRoot(root.fsPath, fsPath);
+      }
+      return entry;
+    };
+
+    let entries: FileSearchEntry[];
+    if (needle.length === 0) {
+      if (openPaths.length > 0) {
+        entries = entriesForOpenTabPaths(openPaths, (fsPath) => createEntry(fsPath, false), WORKSPACE_FILE_SEARCH_RESULT_LIMIT);
+      } else {
+        entries = await this.listWorkspaceDirectory("");
+      }
+    } else if (root) {
+      entries = await buildMentionSearchEntries({
+        rootFsPath: root.fsPath,
+        query: needle,
+        openPaths,
+        createEntry,
+        limit: WORKSPACE_FILE_SEARCH_RESULT_LIMIT,
+      });
+    } else {
+      entries = [];
+    }
     this.post({ type: "fileSearchResults", requestId, files: entries });
   }
 
