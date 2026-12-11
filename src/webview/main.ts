@@ -116,6 +116,8 @@ let commandResults: SlashCommand[] = [];
 let commandActiveIndex = 0;
 let userMessageNavIndex = -1;
 let transcriptRenderGeneration = 0;
+/** When false, new transcript content does not auto-scroll (user scrolled up). */
+let transcriptStickToBottom = true;
 
 /* ------------------------------- helpers -------------------------------- */
 
@@ -844,7 +846,7 @@ function isUserMessageNavAtLiveTail(): boolean {
 function enterUserMessageLiveTail(): void {
   userMessageNavIndex = -1;
   highlightUserMessageNavTarget(undefined);
-  scrollToBottom();
+  scrollToBottom({ force: true });
   updateUserMessageNavButtons();
 }
 
@@ -878,6 +880,7 @@ function goToUserMessage(index: number): void {
   }
   const next = Math.max(0, Math.min(index, users.length - 1));
   userMessageNavIndex = next;
+  transcriptStickToBottom = false;
   const target = users[next];
   highlightUserMessageNavTarget(target);
   scrollIntoViewIfSupported(target, { behavior: "smooth", block: "start" });
@@ -891,6 +894,8 @@ function transcriptMatchesSession(): boolean {
 
 /** Match `TRANSCRIPT_UI_SCROLL_LOAD_PX` in transcriptUiWindow.ts */
 const TRANSCRIPT_SCROLL_LOAD_PX = 120;
+/** Same threshold for sticking to the live tail when the user scrolls near the bottom. */
+const TRANSCRIPT_NEAR_BOTTOM_PX = TRANSCRIPT_SCROLL_LOAD_PX;
 
 function applyTranscript(items: ChatItem[]): void {
   pendingDeltaIds.clear();
@@ -906,7 +911,7 @@ function applyTranscript(items: ChatItem[]): void {
   }
   transcript.appendChild(fragment);
   resetUserMessageNav();
-  scrollToBottom();
+  scrollToBottom({ force: true });
 }
 
 function prependTranscriptItems(items: ChatItem[]): void {
@@ -946,6 +951,7 @@ let transcriptHasOlder = false;
 let transcriptLoadingOlder = false;
 
 function onTranscriptScroll(): void {
+  transcriptStickToBottom = isNearBottom();
   if (!transcriptHasOlder || transcriptLoadingOlder) {
     return;
   }
@@ -974,7 +980,11 @@ function addItem(item: ChatItem, insertBeforeId?: string): void {
     userMessageNavIndex += 1;
   }
   updateUserMessageNavButtons();
-  scrollToBottom();
+  if (item.kind === "user") {
+    scrollToBottom({ force: true });
+  } else if (transcriptStickToBottom) {
+    scrollToBottom();
+  }
 }
 
 function removeItem(id: string): void {
@@ -1026,11 +1036,11 @@ function patchItem(id: string, patch: Partial<ChatItem>): void {
 }
 
 function isNearBottom(): boolean {
-  return transcript.scrollHeight - transcript.scrollTop - transcript.clientHeight < 120;
+  return transcript.scrollHeight - transcript.scrollTop - transcript.clientHeight < TRANSCRIPT_NEAR_BOTTOM_PX;
 }
 
-function isLastTranscriptItem(element: HTMLElement): boolean {
-  return transcript.lastElementChild === element;
+function setTranscriptScrollTopToBottom(): void {
+  transcript.scrollTop = transcript.scrollHeight;
 }
 
 function scrollGrowthPanes(root: HTMLElement, force: boolean): void {
@@ -1058,23 +1068,28 @@ function followItemScroll(element: HTMLElement, options: { streaming?: boolean }
     if (!task || !task.element.isConnected) {
       return;
     }
-    const followTranscript = isNearBottom() || (task.streaming && isLastTranscriptItem(task.element));
-    if (followTranscript) {
-      transcript.scrollTop = transcript.scrollHeight;
+    if (transcriptStickToBottom) {
+      setTranscriptScrollTopToBottom();
     }
-    scrollGrowthPanes(task.element, task.streaming || followTranscript);
+    scrollGrowthPanes(task.element, task.streaming || transcriptStickToBottom);
   });
 }
 
 let pendingScroll = false;
-function scrollToBottom(): void {
+function scrollToBottom(options: { force?: boolean } = {}): void {
+  if (!options.force && !transcriptStickToBottom) {
+    return;
+  }
+  if (options.force) {
+    transcriptStickToBottom = true;
+  }
   if (pendingScroll) {
     return;
   }
   pendingScroll = true;
   requestAnimationFrame(() => {
     pendingScroll = false;
-    transcript.scrollTop = transcript.scrollHeight;
+    setTranscriptScrollTopToBottom();
     const last = transcript.lastElementChild;
     if (last instanceof HTMLElement) {
       scrollGrowthPanes(last, true);
@@ -1767,6 +1782,7 @@ function renderSessions(sessions: { sessionId: string; title: string; updatedAt?
 
 transcript.addEventListener("scroll", onTranscriptScroll, { passive: true });
 transcriptTop.addEventListener("click", () => {
+  transcriptStickToBottom = false;
   transcript.scrollTo({ top: 0, behavior: "smooth" });
 });
 

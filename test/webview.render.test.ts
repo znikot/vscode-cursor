@@ -145,6 +145,40 @@ test("webview boots and asks the host for state", () => {
   assert.deepEqual(posted[0], { type: "ready" });
 });
 
+test("streaming respects manual scroll away from the bottom", async () => {
+  host({
+    type: "state",
+    state: {
+      session: emptySession,
+      busy: true,
+      contexts: [],
+      sessions: [],
+      connecting: false,
+      compactChat: false,
+      ...defaultViewExtras,
+      items: [
+        { kind: "user", id: "u1", text: "hello", contexts: [], at: 1 },
+        { kind: "assistant", id: "a1", text: "start", streaming: true, at: 2 },
+      ],
+    },
+  });
+  await tick();
+  const el = transcript as HTMLElement;
+  Object.defineProperty(el, "scrollHeight", { configurable: true, value: 2000 });
+  Object.defineProperty(el, "clientHeight", { configurable: true, value: 400 });
+  el.scrollTop = 0;
+  el.dispatchEvent(new dom.window.Event("scroll"));
+  host({ type: "item.delta", id: "a1", text: " more text" });
+  await tick();
+  assert.equal(el.scrollTop, 0);
+
+  el.scrollTop = 1490;
+  el.dispatchEvent(new dom.window.Event("scroll"));
+  host({ type: "item.delta", id: "a1", text: " tail" });
+  await tick();
+  assert.equal(el.scrollTop, 2000);
+});
+
 test("scroll near top requests older transcript rows when hasOlder", async () => {
   const many = Array.from({ length: 50 }, (_, index) => ({
     kind: "user" as const,
