@@ -1,6 +1,5 @@
-import { marked } from "marked";
-import DOMPurify from "dompurify";
-import type { ChatItem, ContextChip, UserMessageAttachment } from "../chat/items.ts";
+import type { ChatItem, ContextChip, ToolItem, UserMessageAttachment } from "../chat/items.ts";
+import { TRANSCRIPT_UI_CHUNK_THRESHOLD, TRANSCRIPT_UI_SCROLL_LOAD_PX } from "../chat/transcriptUiConstants.ts";
 import type {
   FileSearchEntry,
   HostMessage,
@@ -19,6 +18,7 @@ import {
   formatToolInputForDisplay,
   isFlatFetchTool,
   isFlatPathTool,
+  isToolRunning,
   pathToolFileRefs,
   showLocationsInToolSummary,
   showToolInputSection,
@@ -26,6 +26,10 @@ import {
   SUMMARY_LOCATION_LIMIT,
   toolSummaryHint,
 } from "./toolPresentation";
+import { escapeHtml, icon, scrollIntoViewIfSupported } from "./domUtils.ts";
+import { openImagePreview } from "./imagePreview.ts";
+import { renderMarkdown } from "./markdown.ts";
+import { createTranscriptAutoScroll } from "./transcriptScroll.ts";
 import { thinkToolSummaryLabel, thinkingSummaryLabel, thoughtBlockOpen } from "./thinkingPresentation";
 import {
   applyMentionQueryText,
@@ -49,8 +53,6 @@ declare function acquireVsCodeApi(): VscodeApi;
 const vscode = acquireVsCodeApi();
 const post = (message: WebviewMessage): void => vscode.postMessage(message);
 
-marked.setOptions({ gfm: true, breaks: true });
-
 const $ = <T extends HTMLElement>(selector: string): T => {
   const element = document.querySelector<T>(selector);
   if (!element) {
@@ -60,6 +62,7 @@ const $ = <T extends HTMLElement>(selector: string): T => {
 };
 
 const transcript = $("#transcript");
+const transcriptAutoScroll = createTranscriptAutoScroll(transcript, TRANSCRIPT_UI_SCROLL_LOAD_PX);
 const sessionLoader = $("#sessionLoader");
 const sessionLoaderText = $("#sessionLoaderText");
 const input = $<HTMLDivElement>("#input");
@@ -116,16 +119,8 @@ let commandResults: SlashCommand[] = [];
 let commandActiveIndex = 0;
 let userMessageNavIndex = -1;
 let transcriptRenderGeneration = 0;
-/** When false, new transcript content does not auto-scroll (user scrolled up). */
-let transcriptStickToBottom = true;
 
 /* ------------------------------- helpers -------------------------------- */
-
-function scrollIntoViewIfSupported(element: Element | null | undefined, options?: ScrollIntoViewOptions): void {
-  if (element && typeof (element as HTMLElement).scrollIntoView === "function") {
-    (element as HTMLElement).scrollIntoView(options);
-  }
-}
 
 /** Scroll the tab strip horizontally only — avoid `scrollIntoView` shifting the whole webview vertically. */
 function scrollSessionTabIntoView(tab: HTMLElement | null): void {
@@ -149,19 +144,6 @@ function pinRootScrollTop(): void {
   window.scrollTo(0, 0);
 }
 
-function escapeHtml(value: string): string {
-  return value
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#39;");
-}
-
-function icon(name: string, extra = ""): string {
-  return `<span class="codicon codicon-${escapeHtml(name)}${extra}" aria-hidden="true"></span>`;
-}
-
 function renderFileIcon(entry: FileSearchEntry): string {
   if (entry.isDirectory) {
     return `<span class="mention-icon codicon codicon-folder" aria-hidden="true"></span>`;
@@ -182,44 +164,6 @@ function renderFileIcon(entry: FileSearchEntry): string {
   return `<span class="mention-icon codicon codicon-file" aria-hidden="true"></span>`;
 }
 
-/**
- * Turn `@path/to/file.ts:12-20` mentions into links that open the file in the
- * editor. Code spans/fences are left untouched.
- */
-export function linkifyMentions(text: string): string {
-  const segments = text.split(/(```[\s\S]*?```|`[^`\n]*`)/g);
-  return segments
-    .map((segment) => {
-      if (segment.startsWith("`")) {
-        return segment;
-      }
-      return segment.replace(
-        /(^|[\s(<])@([A-Za-z0-9_.\-/\\]+\.[A-Za-z0-9]+)(?::(\d+)(?:-(\d+))?)?/g,
-        (_match, prefix: string, file: string, line?: string, endLine?: string) => {
-          const label = `@${file}${line ? `:${line}${endLine ? `-${endLine}` : ""}` : ""}`;
-          const params = new URLSearchParams({ file });
-          if (line) {
-            params.set("line", line);
-          }
-          if (endLine) {
-            params.set("endLine", endLine);
-          }
-          return `${prefix}[${label}](#file=${params.toString()})`;
-        },
-      );
-    })
-    .join("");
-}
-
-function renderMarkdown(text: string): string {
-  const html = marked.parse(linkifyMentions(text), { async: false }) as string;
-  return DOMPurify.sanitize(html, {
-    FORBID_TAGS: ["style", "script", "iframe", "form", "input", "button"],
-    FORBID_ATTR: ["style", "onerror", "onload"],
-    ALLOWED_URI_REGEXP: /^(?:(?:https?|mailto):|[^a-z]|[a-z+.-]+(?:[^a-z+.\-:]|$))/i,
-  });
-}
-
 const TOOL_ICONS: Record<string, string> = {
   read: "book",
   edit: "edit",
@@ -238,11 +182,11 @@ function setCompactChat(enabled: boolean): void {
   document.body.classList.toggle("compact-chat", enabled);
 }
 
-function toolIcon(kind: string, status: string): string {
+function toolIcon(kind: string, status: ToolItem["status"]): string {
   if (compactChat && status === "completed") {
     return "";
   }
-  if (status === "in_progress" || status === "pending") {
+  if (isToolRunning(status)) {
     return `<span class="spinner" aria-label="running"></span>`;
   }
   if (status === "failed") {
@@ -516,7 +460,7 @@ function updateThoughtDetails(
 
 function renderThinkToolBlock(item: Extract<ChatItem, { kind: "tool" }>): string {
   return renderThoughtDetails({
-    streaming: item.status === "pending" || item.status === "in_progress",
+    streaming: isToolRunning(item.status),
     label: thinkToolSummaryLabel(item.status, item.at, item.completedAt),
     bodyText: item.output ?? "",
     extraClass: "thinking-tool",
@@ -557,7 +501,7 @@ function renderFileEditCard(
   index: number,
   status: string,
 ): string {
-  const streaming = status === "pending" || status === "in_progress";
+  const streaming = isToolRunning(status);
   const statusBadge =
     status !== "completed" ? `<span class="badge ${escapeHtml(status)}">${escapeHtml(statusLabel(status))}</span>` : "";
   if (streaming) {
@@ -735,17 +679,17 @@ function updateThinking(element: HTMLElement, item: Extract<ChatItem, { kind: "t
     label: thinkingSummaryLabel(item),
     bodyText: item.text,
   });
-  followItemScroll(element, { streaming: item.streaming });
+  transcriptAutoScroll.followItemScroll(element, { streaming: item.streaming });
 }
 
 function updateThinkTool(element: HTMLElement, item: Extract<ChatItem, { kind: "tool" }>): void {
   updateThoughtDetails(element, {
-    streaming: item.status === "pending" || item.status === "in_progress",
+    streaming: isToolRunning(item.status),
     label: thinkToolSummaryLabel(item.status, item.at, item.completedAt),
     bodyText: item.output ?? "",
   });
-  followItemScroll(element, {
-    streaming: item.status === "pending" || item.status === "in_progress",
+  transcriptAutoScroll.followItemScroll(element, {
+    streaming: isToolRunning(item.status),
   });
 }
 
@@ -753,13 +697,13 @@ function updateTool(element: HTMLElement, item: Extract<ChatItem, { kind: "tool"
   const pathFlat = element.querySelector<HTMLElement>(".path-tool-flat");
   if (pathFlat) {
     pathFlat.innerHTML = isFlatFetchTool(item.toolKind) ? renderFetchToolCard(item) : renderPathToolCard(item);
-    followItemScroll(element, { streaming: item.status === "in_progress" || item.status === "pending" });
+    transcriptAutoScroll.followItemScroll(element, { streaming: isToolRunning(item.status) });
     return;
   }
   const flat = element.querySelector<HTMLElement>(".tool-edit-flat");
   if (flat) {
     flat.innerHTML = item.diffs.map((diff, index) => renderFileEditCard(diff, index, item.status)).join("");
-    followItemScroll(element, { streaming: item.status === "in_progress" || item.status === "pending" });
+    transcriptAutoScroll.followItemScroll(element, { streaming: isToolRunning(item.status) });
     return;
   }
   const pending = element.querySelector<HTMLElement>(".tool-edit-pending");
@@ -782,7 +726,7 @@ function updateTool(element: HTMLElement, item: Extract<ChatItem, { kind: "tool"
       body.innerHTML = renderCollapsibleToolBody(item);
     }
   }
-  followItemScroll(element, { streaming: item.status === "in_progress" || item.status === "pending" });
+  transcriptAutoScroll.followItemScroll(element, { streaming: isToolRunning(item.status) });
 }
 
 /* --------------------------------- state --------------------------------- */
@@ -814,14 +758,14 @@ function flushPendingDeltaRenders(): void {
     }
     if (item.kind === "assistant") {
       updateAssistant(element, item);
-      followItemScroll(element, { streaming: item.streaming });
+      transcriptAutoScroll.followItemScroll(element, { streaming: item.streaming });
     } else if (item.kind === "thinking") {
       updateThinking(element, item);
     } else if (item.kind === "user") {
       const body = element.querySelector<HTMLElement>(".user-text");
       if (body) {
         body.textContent = item.text;
-        followItemScroll(element);
+        transcriptAutoScroll.followItemScroll(element);
       }
     }
   }
@@ -846,7 +790,7 @@ function isUserMessageNavAtLiveTail(): boolean {
 function enterUserMessageLiveTail(): void {
   userMessageNavIndex = -1;
   highlightUserMessageNavTarget(undefined);
-  scrollToBottom({ force: true });
+  transcriptAutoScroll.scrollToBottom({ force: true });
   updateUserMessageNavButtons();
 }
 
@@ -880,7 +824,7 @@ function goToUserMessage(index: number): void {
   }
   const next = Math.max(0, Math.min(index, users.length - 1));
   userMessageNavIndex = next;
-  transcriptStickToBottom = false;
+  transcriptAutoScroll.detachFromBottom();
   const target = users[next];
   highlightUserMessageNavTarget(target);
   scrollIntoViewIfSupported(target, { behavior: "smooth", block: "start" });
@@ -891,11 +835,6 @@ function transcriptMatchesSession(): boolean {
   const sid = session?.sessionId ?? null;
   return sid === transcriptSessionId;
 }
-
-/** Match `TRANSCRIPT_UI_SCROLL_LOAD_PX` in transcriptUiWindow.ts */
-const TRANSCRIPT_SCROLL_LOAD_PX = 120;
-/** Same threshold for sticking to the live tail when the user scrolls near the bottom. */
-const TRANSCRIPT_NEAR_BOTTOM_PX = TRANSCRIPT_SCROLL_LOAD_PX;
 
 function applyTranscript(items: ChatItem[]): void {
   pendingDeltaIds.clear();
@@ -911,7 +850,7 @@ function applyTranscript(items: ChatItem[]): void {
   }
   transcript.appendChild(fragment);
   resetUserMessageNav();
-  scrollToBottom({ force: true });
+  transcriptAutoScroll.scrollToBottom({ force: true });
 }
 
 function prependTranscriptItems(items: ChatItem[]): void {
@@ -940,7 +879,7 @@ function setTranscript(items: ChatItem[]): void {
     }
     applyTranscript(items);
   };
-  if (items.length > 40) {
+  if (items.length > TRANSCRIPT_UI_CHUNK_THRESHOLD) {
     requestAnimationFrame(run);
   } else {
     run();
@@ -951,11 +890,11 @@ let transcriptHasOlder = false;
 let transcriptLoadingOlder = false;
 
 function onTranscriptScroll(): void {
-  transcriptStickToBottom = isNearBottom();
+  transcriptAutoScroll.updateStickFromScroll();
   if (!transcriptHasOlder || transcriptLoadingOlder) {
     return;
   }
-  if (transcript.scrollTop > TRANSCRIPT_SCROLL_LOAD_PX) {
+  if (transcript.scrollTop > TRANSCRIPT_UI_SCROLL_LOAD_PX) {
     return;
   }
   transcriptLoadingOlder = true;
@@ -981,9 +920,9 @@ function addItem(item: ChatItem, insertBeforeId?: string): void {
   }
   updateUserMessageNavButtons();
   if (item.kind === "user") {
-    scrollToBottom({ force: true });
-  } else if (transcriptStickToBottom) {
-    scrollToBottom();
+    transcriptAutoScroll.scrollToBottom({ force: true });
+  } else {
+    transcriptAutoScroll.scrollToBottom();
   }
 }
 
@@ -1007,7 +946,7 @@ function patchItem(id: string, patch: Partial<ChatItem>): void {
 
   if (merged.kind === "assistant" && current.kind === "assistant") {
     updateAssistant(element, merged);
-    followItemScroll(element, { streaming: merged.streaming });
+    transcriptAutoScroll.followItemScroll(element, { streaming: merged.streaming });
     return;
   }
   if (merged.kind === "thinking" && current.kind === "thinking") {
@@ -1028,75 +967,12 @@ function patchItem(id: string, patch: Partial<ChatItem>): void {
   const replacement = renderItem(merged);
   element.replaceWith(replacement);
   itemElements.set(id, replacement);
-  followItemScroll(replacement, {
+  transcriptAutoScroll.followItemScroll(replacement, {
     streaming:
       (merged.kind === "thinking" && merged.streaming) ||
-      (merged.kind === "tool" && (merged.status === "in_progress" || merged.status === "pending")),
+      (merged.kind === "tool" && isToolRunning(merged.status)),
   });
 }
-
-function isNearBottom(): boolean {
-  return transcript.scrollHeight - transcript.scrollTop - transcript.clientHeight < TRANSCRIPT_NEAR_BOTTOM_PX;
-}
-
-function setTranscriptScrollTopToBottom(): void {
-  transcript.scrollTop = transcript.scrollHeight;
-}
-
-function scrollGrowthPanes(root: HTMLElement, force: boolean): void {
-  for (const pane of root.querySelectorAll<HTMLElement>(".thinking-text, .file-edit-code")) {
-    const nearEnd = pane.scrollHeight - pane.scrollTop - pane.clientHeight < 48;
-    if (force || nearEnd) {
-      pane.scrollTop = pane.scrollHeight;
-    }
-  }
-}
-
-/** Keep transcript and inner code/thinking panes pinned to the latest content while streaming. */
-let pendingFollowScroll: { element: HTMLElement; streaming: boolean } | undefined;
-function followItemScroll(element: HTMLElement, options: { streaming?: boolean } = {}): void {
-  const streaming = options.streaming === true;
-  if (pendingFollowScroll) {
-    pendingFollowScroll.element = element;
-    pendingFollowScroll.streaming = pendingFollowScroll.streaming || streaming;
-    return;
-  }
-  pendingFollowScroll = { element, streaming };
-  requestAnimationFrame(() => {
-    const task = pendingFollowScroll;
-    pendingFollowScroll = undefined;
-    if (!task || !task.element.isConnected) {
-      return;
-    }
-    if (transcriptStickToBottom) {
-      setTranscriptScrollTopToBottom();
-    }
-    scrollGrowthPanes(task.element, task.streaming || transcriptStickToBottom);
-  });
-}
-
-let pendingScroll = false;
-function scrollToBottom(options: { force?: boolean } = {}): void {
-  if (!options.force && !transcriptStickToBottom) {
-    return;
-  }
-  if (options.force) {
-    transcriptStickToBottom = true;
-  }
-  if (pendingScroll) {
-    return;
-  }
-  pendingScroll = true;
-  requestAnimationFrame(() => {
-    pendingScroll = false;
-    setTranscriptScrollTopToBottom();
-    const last = transcript.lastElementChild;
-    if (last instanceof HTMLElement) {
-      scrollGrowthPanes(last, true);
-    }
-  });
-}
-
 
 function formatTabTime(ms: number | undefined): string {
   if (!ms) {
@@ -1439,145 +1315,6 @@ function renderComposerPicker(
   });
 }
 
-let imagePreviewBound = false;
-let imagePreviewScale = 1;
-let imagePreviewFitScale = 1;
-let imagePreviewDrag: { x: number; y: number; left: number; top: number } | undefined;
-
-function bindImagePreview(): void {
-  if (imagePreviewBound) {
-    return;
-  }
-  imagePreviewBound = true;
-  const overlay = $("#imagePreview");
-  const stage = $("#imagePreviewStage");
-  const img = $<HTMLImageElement>("#imagePreviewImg");
-  const zoomLabel = $("#imagePreviewZoomLabel");
-  const applyScale = (): void => {
-    if (!img.naturalWidth) {
-      return;
-    }
-    img.style.width = `${Math.max(1, Math.round(img.naturalWidth * imagePreviewScale))}px`;
-    img.style.height = `${Math.max(1, Math.round(img.naturalHeight * imagePreviewScale))}px`;
-    zoomLabel.textContent = `${Math.round(imagePreviewScale * 100)}%`;
-  };
-  const computeFit = (): number => {
-    if (!img.naturalWidth) {
-      return 1;
-    }
-    const vw = Math.max(1, stage.clientWidth - 32);
-    const vh = Math.max(1, stage.clientHeight - 32);
-    return Math.min(vw / img.naturalWidth, vh / img.naturalHeight, 1);
-  };
-  const setFit = (): void => {
-    imagePreviewScale = computeFit();
-    imagePreviewFitScale = imagePreviewScale;
-    applyScale();
-  };
-  const setActual = (): void => {
-    imagePreviewScale = 1;
-    applyScale();
-  };
-  const zoomBy = (factor: number): void => {
-    imagePreviewScale = Math.min(8, Math.max(0.08, imagePreviewScale * factor));
-    applyScale();
-  };
-  const close = (): void => {
-    overlay.classList.add("hidden");
-    document.body.classList.remove("image-preview-open");
-    img.removeAttribute("src");
-    imagePreviewDrag = undefined;
-    img.classList.remove("dragging");
-  };
-  $("#imagePreviewClose").addEventListener("click", close);
-  $("#imagePreviewZoomIn").addEventListener("click", () => zoomBy(1.2));
-  $("#imagePreviewZoomOut").addEventListener("click", () => zoomBy(1 / 1.2));
-  $("#imagePreviewFit").addEventListener("click", () => setFit());
-  $("#imagePreviewActual").addEventListener("click", () => setActual());
-  img.addEventListener("load", () => setFit());
-  stage.addEventListener(
-    "wheel",
-    (event) => {
-      if (!event.ctrlKey && !event.metaKey) {
-        return;
-      }
-      event.preventDefault();
-      zoomBy(event.deltaY < 0 ? 1.12 : 1 / 1.12);
-    },
-    { passive: false },
-  );
-  img.addEventListener("pointerdown", (event) => {
-    if (event.button !== 0) {
-      return;
-    }
-    imagePreviewDrag = {
-      x: event.clientX,
-      y: event.clientY,
-      left: stage.scrollLeft,
-      top: stage.scrollTop,
-    };
-    img.classList.add("dragging");
-    img.setPointerCapture(event.pointerId);
-  });
-  img.addEventListener("pointermove", (event) => {
-    if (!imagePreviewDrag) {
-      return;
-    }
-    stage.scrollLeft = imagePreviewDrag.left - (event.clientX - imagePreviewDrag.x);
-    stage.scrollTop = imagePreviewDrag.top - (event.clientY - imagePreviewDrag.y);
-  });
-  const endDrag = (): void => {
-    imagePreviewDrag = undefined;
-    img.classList.remove("dragging");
-  };
-  img.addEventListener("pointerup", endDrag);
-  img.addEventListener("pointercancel", endDrag);
-  overlay.addEventListener("click", (event) => {
-    if (event.target === overlay) {
-      close();
-    }
-  });
-  window.addEventListener("keydown", (event) => {
-    if (event.key === "Escape" && !overlay.classList.contains("hidden")) {
-      close();
-    }
-  });
-  window.addEventListener("resize", () => {
-    if (overlay.classList.contains("hidden")) {
-      return;
-    }
-    if (Math.abs(imagePreviewScale - imagePreviewFitScale) < 0.02) {
-      setFit();
-    }
-  });
-}
-
-function openImagePreview(src: string): void {
-  bindImagePreview();
-  const overlay = $("#imagePreview");
-  const img = $<HTMLImageElement>("#imagePreviewImg");
-  const stage = $("#imagePreviewStage");
-  imagePreviewScale = 1;
-  imagePreviewFitScale = 1;
-  stage.scrollLeft = 0;
-  stage.scrollTop = 0;
-  img.src = src;
-  overlay.classList.remove("hidden");
-  document.body.classList.add("image-preview-open");
-  if (img.complete && img.naturalWidth > 0) {
-    const fit = Math.min(
-      Math.max(1, stage.clientWidth - 32) / img.naturalWidth,
-      Math.max(1, stage.clientHeight - 32) / img.naturalHeight,
-      1,
-    );
-    imagePreviewScale = fit;
-    imagePreviewFitScale = fit;
-    img.style.width = `${Math.max(1, Math.round(img.naturalWidth * fit))}px`;
-    img.style.height = `${Math.max(1, Math.round(img.naturalHeight * fit))}px`;
-    $("#imagePreviewZoomLabel").textContent = `${Math.round(fit * 100)}%`;
-  }
-}
-
 function userAttachmentToChip(attachment: UserMessageAttachment): ContextChip {
   const kind = attachment.kind ?? "file";
   return {
@@ -1782,7 +1519,7 @@ function renderSessions(sessions: { sessionId: string; title: string; updatedAt?
 
 transcript.addEventListener("scroll", onTranscriptScroll, { passive: true });
 transcriptTop.addEventListener("click", () => {
-  transcriptStickToBottom = false;
+  transcriptAutoScroll.detachFromBottom();
   transcript.scrollTo({ top: 0, behavior: "smooth" });
 });
 

@@ -85,6 +85,9 @@ import {
   olderTranscriptChunk,
   sliceTranscriptForUi,
 } from "./transcriptUiWindow.ts";
+import { contentText } from "../acp/contentHelpers.ts";
+import { flattenSessionConfigOptions } from "../acp/sessionConfigHelpers.ts";
+import { delayMs, errorMessage } from "../util/errors.ts";
 import { placementForIncomingUserChunk } from "./transcriptOrder.ts";
 
 type Sink = (message: HostMessage) => void | PromiseLike<boolean>;
@@ -1316,17 +1319,20 @@ export class ChatController implements vscode.Disposable {
       if (option.type !== "select" || typeof option.currentValue !== "string") {
         continue;
       }
-      const values = flattenOptions(option).map((value) => value.value);
+      const values = flattenSessionConfigOptions(option).map((value) => value.value);
       if (option.id === "mode" || option.category === "mode") {
         this.mode = option.currentValue;
-        this.modes = flattenOptions(option).map((value) => ({
+        this.modes = flattenSessionConfigOptions(option).map((value) => ({
           id: value.value,
           name: value.name,
           ...(value.description ? { description: value.description } : {}),
         }));
       } else if (option.id === "model" || option.category === "model") {
         this.model = option.currentValue;
-        this.models = flattenOptions(option).map((value) => ({ modelId: value.value, name: value.name }));
+        this.models = flattenSessionConfigOptions(option).map((value) => ({
+          modelId: value.value,
+          name: value.name,
+        }));
         this.syncFast();
       }
       if (values.length === 0) {
@@ -2931,32 +2937,6 @@ export class ChatController implements vscode.Disposable {
   }
 }
 
-function contentText(content: unknown): string | undefined {
-  if (typeof content === "string") {
-    return content;
-  }
-  if (content && typeof content === "object") {
-    const record = content as { type?: string; text?: unknown };
-    if (typeof record.text === "string") {
-      return record.text;
-    }
-  }
-  return undefined;
-}
-
-function flattenOptions(option: SessionConfigOption): { value: string; name: string; description?: string }[] {
-  const groups = option.options ?? [];
-  const flat: { value: string; name: string; description?: string }[] = [];
-  for (const entry of groups) {
-    if ("group" in entry) {
-      flat.push(...entry.options.map((value) => ({ value: value.value, name: value.name, ...(value.description ? { description: value.description } : {}) })));
-    } else if ("value" in entry) {
-      flat.push({ value: entry.value, name: entry.name, ...(entry.description ? { description: entry.description } : {}) });
-    }
-  }
-  return flat;
-}
-
 function languageForPath(filePath: string): string {
   const extension = path.extname(filePath).replace(".", "").toLowerCase();
   const map: Record<string, string> = {
@@ -2976,14 +2956,6 @@ function languageForPath(filePath: string): string {
     sh: "shellscript",
   };
   return map[extension] ?? "plaintext";
-}
-
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
-
-function delayMs(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 function tabInputUri(input: vscode.TabInput): vscode.Uri | undefined {

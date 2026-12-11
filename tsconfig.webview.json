@@ -21,6 +21,7 @@
     "src/webview/**/*.ts",
     "src/chat/protocol.ts",
     "src/chat/items.ts",
+    "src/chat/transcriptUiConstants.ts",
     "test/webview.render.test.ts"
   ]
 }

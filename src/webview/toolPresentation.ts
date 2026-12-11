@@ -2,8 +2,12 @@ import type { ToolItem } from "../chat/items.ts";
 
 export const SUMMARY_LOCATION_LIMIT = 10;
 
-export function collapsibleToolOpen(status: ToolItem["status"]): boolean {
+export function isToolRunning(status: ToolItem["status"]): boolean {
   return status === "pending" || status === "in_progress";
+}
+
+export function collapsibleToolOpen(status: ToolItem["status"]): boolean {
+  return isToolRunning(status);
 }
 
 function parseInput(input?: string): Record<string, unknown> | undefined {
