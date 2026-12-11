@@ -288,6 +288,7 @@ test("streams deltas into the assistant message and updates tool status", async 
   host({ type: "item.delta", id: "a1", text: " plus **more**" });
   host({ type: "item.patch", id: "t1", patch: { status: "failed", title: "Edit src/a.ts (failed)" } });
   await tick();
+  await tick();
 
   const assistant = transcript.querySelector("#transcript .item-assistant .md");
   assert.match(assistant!.textContent ?? "", /bold/);

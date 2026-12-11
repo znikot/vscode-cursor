@@ -157,7 +157,6 @@ async function findPathsWithWalk(rootFs: string, needle: string, cap: number): P
     } catch {
       continue;
     }
-    entries.sort((a, b) => a.name.localeCompare(b.name));
     for (const entry of entries) {
       if (!shouldListWorkspaceName(entry.name)) {
         continue;

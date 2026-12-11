@@ -28,7 +28,11 @@ import {
 } from "./toolPresentation";
 import { escapeHtml, icon, scrollIntoViewIfSupported } from "./domUtils.ts";
 import { openImagePreview } from "./imagePreview.ts";
-import { renderMarkdown } from "./markdown.ts";
+import {
+  clearAllAssistantMarkdownThrottles,
+  clearAssistantMarkdownThrottle,
+  renderAssistantMarkdown,
+} from "./markdown.ts";
 import { createTranscriptAutoScroll } from "./transcriptScroll.ts";
 import { thinkToolSummaryLabel, thinkingSummaryLabel, thoughtBlockOpen } from "./thinkingPresentation";
 import {
@@ -668,8 +672,8 @@ function renderItem(item: ChatItem): HTMLElement {
 function updateAssistant(element: HTMLElement, item: Extract<ChatItem, { kind: "assistant" }>): void {
   const body = element.querySelector<HTMLElement>(".md");
   if (body) {
-    body.innerHTML = renderMarkdown(item.text);
     body.classList.toggle("streaming", item.streaming);
+    renderAssistantMarkdown(body, item.id, item.text, item.streaming);
   }
 }
 
@@ -838,6 +842,7 @@ function transcriptMatchesSession(): boolean {
 
 function applyTranscript(items: ChatItem[]): void {
   pendingDeltaIds.clear();
+  clearAllAssistantMarkdownThrottles();
   itemElements.clear();
   itemData.clear();
   transcript.textContent = "";
@@ -928,6 +933,7 @@ function addItem(item: ChatItem, insertBeforeId?: string): void {
 
 function removeItem(id: string): void {
   pendingDeltaIds.delete(id);
+  clearAssistantMarkdownThrottle(id);
   const element = itemElements.get(id);
   element?.remove();
   itemElements.delete(id);
@@ -1070,11 +1076,34 @@ function refreshSessionLoaderOverlay(hasError = false): void {
   transcript.classList.add("transcript-behind-loader");
 }
 
-function saveComposerDraftForSession(sessionId: string | null | undefined): void {
+let composerDraftSaveTimer: ReturnType<typeof setTimeout> | undefined;
+let composerDraftSaveSessionId: string | null | undefined;
+
+function saveComposerDraftForSession(sessionId: string | null | undefined, immediate = false): void {
   if (!sessionId) {
     return;
   }
-  composerDraftBySession.set(sessionId, input.innerHTML);
+  if (immediate) {
+    if (composerDraftSaveTimer) {
+      clearTimeout(composerDraftSaveTimer);
+      composerDraftSaveTimer = undefined;
+    }
+    composerDraftSaveSessionId = undefined;
+    composerDraftBySession.set(sessionId, input.innerHTML);
+    return;
+  }
+  composerDraftSaveSessionId = sessionId;
+  if (composerDraftSaveTimer) {
+    return;
+  }
+  composerDraftSaveTimer = setTimeout(() => {
+    composerDraftSaveTimer = undefined;
+    const pendingId = composerDraftSaveSessionId;
+    composerDraftSaveSessionId = undefined;
+    if (pendingId) {
+      composerDraftBySession.set(pendingId, input.innerHTML);
+    }
+  }, 200);
 }
 
 function restoreComposerDraftForSession(sessionId: string | null | undefined): void {
@@ -1106,7 +1135,7 @@ function switchComposerSession(nextSessionId: string | null | undefined): void {
   if (composerBoundSessionId === nextSessionId) {
     return;
   }
-  saveComposerDraftForSession(composerBoundSessionId);
+  saveComposerDraftForSession(composerBoundSessionId, true);
   saveAttachmentBarForSession(composerBoundSessionId);
   composerBoundSessionId = nextSessionId;
   restoreComposerDraftForSession(nextSessionId);
@@ -1132,7 +1161,7 @@ function wireSessionTabButton(tabElement: HTMLElement, tab: OpenSessionTab): voi
     if (tab.sessionId === session?.sessionId) {
       return;
     }
-    saveComposerDraftForSession(session?.sessionId ?? null);
+    saveComposerDraftForSession(session?.sessionId ?? null, true);
     markActiveSessionTab(tab.sessionId);
     post({ type: "loadSession", sessionId: tab.sessionId });
   });
