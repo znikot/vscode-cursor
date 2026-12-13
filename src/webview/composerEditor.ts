@@ -305,9 +305,14 @@ export function replaceTextRange(root: HTMLElement, start: number, end: number, 
   syncComposerEmptyState(root);
 }
 
+/** Place the caret where typing should continue after `node` (inside text nodes for IME). */
 export function placeCaretAfter(node: Node): void {
   const range = document.createRange();
-  range.setStartAfter(node);
+  if (node.nodeType === Node.TEXT_NODE) {
+    range.setStart(node, node.textContent?.length ?? 0);
+  } else {
+    range.setStartAfter(node);
+  }
   range.collapse(true);
   const selection = window.getSelection();
   selection?.removeAllRanges();

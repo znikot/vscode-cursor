@@ -87,7 +87,7 @@ File reads/writes and terminal tools are handled in the extension (`fs/*`, `term
 
 ## If something feels stuck
 
-Open **Output → Cursor Agent**. Connection steps (`initialize`, session create/restore, timings) are logged there; a hung start surfaces as a **retryable error** instead of an endless spinner (timeout up to five minutes).
+Open **Output → Cursor Agent**. Connection steps (`initialize`, session create/restore, timings) are logged there; a hung start surfaces as a **retryable error** instead of an endless spinner (timeout up to five minutes). During a long turn you should see `prompt still in progress (Nm)` every minute; if the agent goes silent for ten minutes the extension cancels the stall and shows a notice in chat.
 
 | Symptom | What helps |
 | --- | --- |

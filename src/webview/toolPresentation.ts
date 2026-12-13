@@ -1,9 +1,9 @@
-import type { ToolItem } from "../chat/items.ts";
+import { isToolItemRunning, type ToolItem } from "../chat/items.ts";
 
 export const SUMMARY_LOCATION_LIMIT = 10;
 
 export function isToolRunning(status: ToolItem["status"]): boolean {
-  return status === "pending" || status === "in_progress";
+  return isToolItemRunning(status);
 }
 
 export function collapsibleToolOpen(status: ToolItem["status"]): boolean {

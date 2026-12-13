@@ -128,6 +128,25 @@ export function nextItemId(prefix = "item"): string {
   return `${prefix}-${Date.now().toString(36)}-${counter}`;
 }
 
+export function isToolItemRunning(status: ToolItem["status"]): boolean {
+  return status === "pending" || status === "in_progress";
+}
+
+/** Cached UI history must not restore tools still marked running (no live updates will arrive). */
+export function finalizeInterruptedToolItems(items: ChatItem[]): ChatItem[] {
+  return items.map((item) => {
+    if (item.kind !== "tool" || !isToolItemRunning(item.status)) {
+      return item;
+    }
+    return {
+      ...item,
+      status: "failed",
+      output: item.output ?? "Interrupted before the tool finished.",
+      completedAt: Date.now(),
+    };
+  });
+}
+
 function truncate(value: string, max = 20_000): string {
   return value.length <= max ? value : `${value.slice(0, max)}\n… (${value.length - max} more characters)`;
 }

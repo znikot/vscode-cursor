@@ -360,6 +360,8 @@ test("@ file mentions mix with text in the composer and send separately from the
     chip: { id: "m2", kind: "file", label: "b.ts", detail: "src/b.ts", path: "/ws/src/b.ts" },
   });
   await tick();
+  const mentionSpacer = input.querySelector(".composer-token")?.nextSibling;
+  assert.ok(mentionSpacer && mentionSpacer.nodeType === Node.TEXT_NODE, "spacer after inline chip");
   input.appendChild(document.createTextNode(" please"));
   assert.equal(document.querySelectorAll("#contexts .ctx-chip").length, 0);
   const inline = input.querySelector(".composer-token");
@@ -802,6 +804,28 @@ test("@ in the composer opens an in-chat file search", async () => {
 test("clearing removes the transcript", async () => {
   host({ type: "cleared" });
   assert.equal(transcript.children.length, 0);
+});
+
+test("long streaming replies still render markdown, coalesced per animation frame", async () => {
+  const pad = "x".repeat(2_600);
+  const text = `${pad}\n\n**bold**`;
+  host({
+    type: "state",
+    state: {
+      session: emptySession,
+      busy: true,
+      contexts: [],
+      sessions: [],
+      connecting: false,
+      compactChat: false,
+      ...defaultViewExtras,
+      items: [{ kind: "assistant", id: "long", text, streaming: true, at: 1 }],
+    },
+  });
+  await tick();
+  const md = transcript.querySelector(".item-assistant .md")!;
+  assert.ok(md.querySelector("strong"), "markdown while streaming long text");
+  assert.match(md.textContent ?? "", /bold/);
 });
 
 test("idle home hides the composer and shows usage with recent sessions", async () => {

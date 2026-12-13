@@ -18,6 +18,7 @@ import { getConfig, workspaceCwd, workspaceSessionKey } from "../config.ts";
 import { normalizeBrowseDirectory, pathRelativeToWorkspaceRoot, resolveAgentFilePath } from "../workspaceRoot.ts";
 import {
   applyToolPatch,
+  finalizeInterruptedToolItems,
   nextItemId,
   stringifyInput,
   type AssistantItem,
@@ -124,6 +125,13 @@ function latestTranscriptActivityMs(items: ChatItem[]): number | undefined {
 const AGENT_TRANSPORT_RETRY_ATTEMPTS = 3;
 const AGENT_TRANSPORT_RETRY_DELAY_MS = 1500;
 
+/** If `session/load` is still winding down, do not block send for the full load RPC timeout. */
+const SESSION_LOAD_DRAIN_ON_SEND_MS = 3_000;
+/** No `session/update` for this long while a prompt RPC is open → cancel the turn. */
+const SESSION_PROMPT_IDLE_TIMEOUT_MS = 10 * 60_000;
+const TURN_WATCHDOG_TICK_MS = 15_000;
+const PERMISSION_NUDGE_MS = 25_000;
+
 /**
  * Owns the ACP connection, the current session and the transcript, and is the
  * single source of truth for every chat view (sidebar + editor panels).
@@ -198,8 +206,16 @@ export class ChatController implements vscode.Disposable {
   private readonly persistSnapshotTimers = new Map<string, ReturnType<typeof setTimeout>>();
   /** While `session/load` replays into memory, skip per-item webview posts (one `state` at end). */
   private transcriptReplayMuted = false;
+  private sessionLoadPromise: Promise<void> | undefined;
+  private sessionLoadCts: vscode.CancellationTokenSource | undefined;
+  private turnWatchdogTimer: ReturnType<typeof setTimeout> | undefined;
+  private turnLastActivityAt = 0;
+  private turnStartedAt = 0;
+  private turnLastLoggedMinute = 0;
   /** First full-transcript row visible in the webview (0 = entire transcript sent). */
   private readonly uiTranscriptOffset = new Map<string, number>();
+  /** Sessions that completed `session/load` or `session/new` on the current agent connection. */
+  private readonly agentSyncedSessionIds = new Set<string>();
   constructor(context: vscode.ExtensionContext, log: vscode.LogOutputChannel) {
     this.context = context;
     this.loadPermissionGrants();
@@ -686,11 +702,22 @@ export class ChatController implements vscode.Disposable {
     this.activateCachedSession(sessionId, snapshot, options);
   }
 
-  private activateCachedSession(sessionId: string, snapshot: SessionSnapshot, options: { warn?: boolean } = {}): void {
+  private markAgentSessionSynced(sessionId: string): void {
+    this.agentSyncedSessionIds.add(sessionId);
+  }
+
+  private activateCachedSession(
+    sessionId: string,
+    snapshot: SessionSnapshot,
+    options: { warn?: boolean; sanitizeInterruptedTools?: boolean } = {},
+  ): void {
     this.syncCurrentTabMeta();
     this.sessionId = sessionId;
-    this.resetTranscriptUiWindow(sessionId, snapshot.items.length);
-    this.items = structuredClone(snapshot.items);
+    const cloned = structuredClone(snapshot.items);
+    const restoredItems =
+      options.sanitizeInterruptedTools === false ? cloned : finalizeInterruptedToolItems(cloned);
+    this.resetTranscriptUiWindow(sessionId, restoredItems.length);
+    this.items = restoredItems;
     this.rebuildTranscriptIndexes();
     this.contexts = snapshot.contexts.map((chip) => ({ ...chip }));
     this.title = snapshot.title;
@@ -726,6 +753,89 @@ export class ChatController implements vscode.Disposable {
     }
   }
 
+  private cancelActiveSessionLoad(): void {
+    this.sessionLoadCts?.cancel();
+    this.sessionLoadCts = undefined;
+  }
+
+  private sessionSnapshotBeforeLoad(sessionId: string): SessionSnapshot | undefined {
+    if (this.sessionId === sessionId && this.items.length > 0) {
+      this.captureActiveSessionSnapshot();
+    }
+    return this.sessionSnapshots.get(sessionId);
+  }
+
+  private restoreSnapshotAfterAbortedLoad(sessionId: string, snapshot: SessionSnapshot | undefined): void {
+    if (!snapshot) {
+      return;
+    }
+    this.log.debug(`restoring transcript after aborted session/load for ${sessionId}`);
+    this.activateCachedSession(sessionId, snapshot);
+  }
+
+  private async waitForSessionLoadIdle(maxWaitMs?: number): Promise<void> {
+    const pending = this.sessionLoadPromise;
+    if (!pending) {
+      return;
+    }
+    if (maxWaitMs === undefined) {
+      await pending.catch(() => undefined);
+      return;
+    }
+    await Promise.race([pending.catch(() => undefined), delayMs(maxWaitMs)]);
+  }
+
+  private bumpTurnActivity(): void {
+    this.turnLastActivityAt = Date.now();
+  }
+
+  private clearTurnWatchdog(): void {
+    if (this.turnWatchdogTimer) {
+      clearTimeout(this.turnWatchdogTimer);
+      this.turnWatchdogTimer = undefined;
+    }
+  }
+
+  private startTurnWatchdog(cancellation: vscode.CancellationTokenSource, generation: number): void {
+    this.clearTurnWatchdog();
+    const now = Date.now();
+    this.turnStartedAt = now;
+    this.turnLastActivityAt = now;
+    this.turnLastLoggedMinute = 0;
+
+    const tick = (): void => {
+      if (this.sendGeneration !== generation || !this.busy) {
+        this.clearTurnWatchdog();
+        return;
+      }
+      if (this.pendingPermissions.size > 0) {
+        this.bumpTurnActivity();
+      }
+      const elapsed = Date.now() - this.turnStartedAt;
+      const idle = Date.now() - this.turnLastActivityAt;
+      if (idle >= SESSION_PROMPT_IDLE_TIMEOUT_MS) {
+        this.log.warn(`prompt idle for ${idle}ms; cancelling turn`);
+        this.addNotice(
+          "warn",
+          "The agent stopped sending updates. Cancelled the stalled turn — try again, or use Stop and send a new message.",
+        );
+        cancellation.cancel();
+        this.clearTurnWatchdog();
+        return;
+      }
+      const minute = Math.floor(elapsed / 60_000);
+      if (minute > this.turnLastLoggedMinute) {
+        this.turnLastLoggedMinute = minute;
+        this.log.info(`prompt still in progress (${minute}m)`);
+      }
+      this.turnWatchdogTimer = setTimeout(tick, TURN_WATCHDOG_TICK_MS);
+      this.turnWatchdogTimer.unref?.();
+    };
+
+    this.turnWatchdogTimer = setTimeout(tick, TURN_WATCHDOG_TICK_MS);
+    this.turnWatchdogTimer.unref?.();
+  }
+
   private async switchToSession(
     sessionId: string,
     options: { silent?: boolean; forceReload?: boolean } = {},
@@ -734,12 +844,15 @@ export class ChatController implements vscode.Disposable {
       return;
     }
     this.captureActiveSessionSnapshot();
-    if (!options.forceReload) {
-      const cached = await this.cachedSnapshotFor(sessionId);
-      if (cached) {
-        this.activateCachedSession(sessionId, cached);
-        return;
-      }
+    if (
+      !options.forceReload &&
+      this.agentSyncedSessionIds.has(sessionId) &&
+      this.sessionSnapshots.has(sessionId)
+    ) {
+      this.activateCachedSession(sessionId, this.sessionSnapshots.get(sessionId)!, {
+        sanitizeInterruptedTools: false,
+      });
+      return;
     }
     await this.loadSessionInternal(sessionId, options);
   }
@@ -754,23 +867,15 @@ export class ChatController implements vscode.Disposable {
     const target =
       last && this.openTabIds.includes(last) ? last : this.openTabIds[this.openTabIds.length - 1]!;
     this.log.info(`reopening workspace tab session ${target}`);
-    const localHistory = await this.cachedSnapshotFor(target);
-    if (localHistory) {
-      this.log.info(
-        `restored session ${target} from extension UI history (${localHistory.items.length} messages)`,
-      );
-      this.activateCachedSession(target, localHistory);
-      void this.loadSessionInternal(target, { silent: true }).catch((error) => {
-        this.log.warn(`background session refresh failed: ${errorMessage(error)}`);
-      });
-      return;
-    }
     try {
       await this.loadSessionInternal(target, { silent: true });
     } catch (error) {
       this.log.warn(`could not open saved tab session ${target}: ${errorMessage(error)}`);
       const cached = await this.cachedSnapshotFor(target);
       if (cached) {
+        this.log.info(
+          `restored session ${target} from extension UI history (${cached.items.length} messages)`,
+        );
         this.activateCachedSession(target, cached, { warn: true });
         return;
       }
@@ -943,6 +1048,7 @@ export class ChatController implements vscode.Disposable {
     if (this.disposed) {
       return;
     }
+    this.clearTurnWatchdog();
     this.disposeClient();
     this.setBusy(false);
     this.resolvePermissions(null);
@@ -951,6 +1057,9 @@ export class ChatController implements vscode.Disposable {
   }
 
   private disposeClient(): void {
+    this.cancelActiveSessionLoad();
+    this.sessionLoadPromise = undefined;
+    this.agentSyncedSessionIds.clear();
     this.client?.dispose();
     this.client = undefined;
     this.sessionId = null;
@@ -1037,6 +1146,7 @@ export class ChatController implements vscode.Disposable {
       this.busyBySession.set(this.sessionId, false);
       this.persistSession(this.sessionId);
       this.log.info(`session ready: ${this.sessionId} (mode ${this.mode}, ${this.models.length} models)`);
+      this.markAgentSessionSynced(this.sessionId);
       this.patchSession();
       this.postState();
       this.captureActiveSessionSnapshot();
@@ -1075,7 +1185,25 @@ export class ChatController implements vscode.Disposable {
    * Load a session on the current connection. Used by `connect()` too, which is
    * why it must never call `ensureReady()` (that would await `connect()` itself).
    */
-  private async loadSessionInternal(sessionId: string, options: { silent?: boolean } = {}): Promise<void> {
+  private async loadSessionInternal(
+    sessionId: string,
+    options: { silent?: boolean; background?: boolean } = {},
+  ): Promise<void> {
+    const work = this.runLoadSessionInternal(sessionId, options);
+    this.sessionLoadPromise = work;
+    try {
+      await work;
+    } finally {
+      if (this.sessionLoadPromise === work) {
+        this.sessionLoadPromise = undefined;
+      }
+    }
+  }
+
+  private async runLoadSessionInternal(
+    sessionId: string,
+    options: { silent?: boolean; background?: boolean },
+  ): Promise<void> {
     const client = this.client;
     const cwd = workspaceCwd();
     if (!client || !cwd) {
@@ -1087,9 +1215,19 @@ export class ChatController implements vscode.Disposable {
       }
       return;
     }
+
+    this.cancelActiveSessionLoad();
+    const loadToken = new vscode.CancellationTokenSource();
+    this.sessionLoadCts = loadToken;
+
     const loadingLabel = options.silent ? "Restoring session…" : "Opening session…";
-    this.setSessionLoading(loadingLabel);
+    if (!options.background) {
+      this.setSessionLoading(loadingLabel);
+    }
+
+    let rollback: SessionSnapshot | undefined;
     try {
+      rollback = this.sessionSnapshotBeforeLoad(sessionId);
       this.syncCurrentTabMeta();
       this.resetTranscript({ notifyWebview: false });
       this.sessionId = sessionId;
@@ -1100,13 +1238,22 @@ export class ChatController implements vscode.Disposable {
       let response: Awaited<ReturnType<AcpClient["loadSession"]>>;
       this.transcriptReplayMuted = true;
       try {
-        response = await client.loadSession(sessionId, cwd);
+        response = await client.loadSession(sessionId, cwd, { token: loadToken.token });
       } catch (error) {
         this.transcriptReplayMuted = false;
+        if (error instanceof RequestCancelledError) {
+          this.restoreSnapshotAfterAbortedLoad(sessionId, rollback);
+          return;
+        }
         const cached = await this.cachedSnapshotFor(sessionId);
         if (cached) {
-          this.log.warn(`session/load failed; using cached transcript: ${errorMessage(error)}`);
-          this.activateCachedSession(sessionId, cached, { warn: true });
+          if (options.background) {
+            this.log.debug(`background session/load failed: ${errorMessage(error)}`);
+            this.activateCachedSession(sessionId, cached);
+          } else {
+            this.log.warn(`session/load failed; using cached transcript: ${errorMessage(error)}`);
+            this.activateCachedSession(sessionId, cached, { warn: true });
+          }
           return;
         }
         throw error;
@@ -1119,10 +1266,17 @@ export class ChatController implements vscode.Disposable {
         this.title = `Session ${sessionId.slice(0, 8)}`;
       }
       await this.persistSnapshotAndActivateUi(sessionId);
+      this.markAgentSessionSynced(sessionId);
       void this.applyConfiguredSessionDefaults();
       void this.refreshSessions();
     } finally {
-      this.setSessionLoading(undefined);
+      if (this.sessionLoadCts === loadToken) {
+        this.sessionLoadCts = undefined;
+      }
+      loadToken.dispose();
+      if (!options.background) {
+        this.setSessionLoading(undefined);
+      }
     }
   }
 
@@ -1135,6 +1289,7 @@ export class ChatController implements vscode.Disposable {
     this.tabMeta.delete(sessionId);
     this.busyBySession.delete(sessionId);
     this.sessionSnapshots.delete(sessionId);
+    this.agentSyncedSessionIds.delete(sessionId);
     this.uiTranscriptOffset.delete(sessionId);
     const persistTimer = this.persistSnapshotTimers.get(sessionId);
     if (persistTimer) {
@@ -1552,9 +1707,22 @@ export class ChatController implements vscode.Disposable {
     if (!(await this.ensureReady())) {
       return;
     }
+    this.cancelActiveSessionLoad();
+    await this.waitForSessionLoadIdle(SESSION_LOAD_DRAIN_ON_SEND_MS);
     const client = this.client;
+    if (!client) {
+      return;
+    }
+    if (!this.sessionId) {
+      try {
+        await this.createSession();
+      } catch (error) {
+        this.fail(`Could not create a session: ${errorMessage(error)}`);
+        return;
+      }
+    }
     const sessionId = this.sessionId;
-    if (!client || !sessionId) {
+    if (!sessionId) {
       return;
     }
     this.ensureOpenTab(sessionId, this.title);
@@ -1592,9 +1760,11 @@ export class ChatController implements vscode.Disposable {
     const cancellation = new vscode.CancellationTokenSource();
     this.cancellation = cancellation;
     const blocks = this.buildBlocks(prompt, chips);
+    this.startTurnWatchdog(cancellation, generation);
     try {
       await this.promptWithTransportRetry(sessionId, blocks, cancellation.token, generation);
     } finally {
+      this.clearTurnWatchdog();
       if (this.cancellation === cancellation) {
         this.cancellation = undefined;
       }
@@ -1936,6 +2106,9 @@ export class ChatController implements vscode.Disposable {
       this.handleBackgroundSessionUpdate(envelope);
       return;
     }
+    if (this.busy) {
+      this.bumpTurnActivity();
+    }
     const update = envelope.update as Record<string, unknown>;
     const kind = String(update.sessionUpdate ?? "");
 
@@ -2214,6 +2387,8 @@ export class ChatController implements vscode.Disposable {
           output: next.output,
           diffs: next.diffs,
           locations: next.locations,
+          ...(next.terminalId ? { terminalId: next.terminalId } : {}),
+          ...(next.completedAt !== undefined ? { completedAt: next.completedAt } : {}),
         });
       }
       return;
@@ -2383,7 +2558,16 @@ export class ChatController implements vscode.Disposable {
     this.appendItem(item);
 
     return new Promise<RequestPermissionResponse>((resolve) => {
+      const nudge = setTimeout(() => {
+        if (!this.pendingPermissions.has(id)) {
+          return;
+        }
+        this.addNotice("info", "Waiting for your approval on the tool request below.");
+      }, PERMISSION_NUDGE_MS);
+      nudge.unref?.();
+
       this.pendingPermissions.set(id, (optionId) => {
+        clearTimeout(nudge);
         if (optionId === null) {
           this.patchItem(id, { resolved: { optionId: "", label: "Cancelled" } } as Partial<ChatItem>);
           resolve({ outcome: { outcome: "cancelled" } });

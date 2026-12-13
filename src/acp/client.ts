@@ -41,6 +41,12 @@ type PermissionHandler = (request: RequestPermissionRequest) => Promise<RequestP
 /** First `session/new` in a large workspace can take several minutes while Cursor indexes. */
 export const SESSION_NEW_TIMEOUT_MS = 300_000;
 
+/** `session/load` replays full history; on remote workspaces this can exceed quick UI timeouts. */
+export const SESSION_LOAD_TIMEOUT_MS = 300_000;
+
+/** Tool-heavy turns can run a long time; still cap so a wedged RPC cannot hold `busy` forever. */
+export const SESSION_PROMPT_TIMEOUT_MS = 30 * 60_000;
+
 /**
  * ACP client that owns one `cursor-agent acp` process. Implements the
  * client-side half of the protocol: file system, terminals and permissions.
@@ -200,11 +206,15 @@ export class AcpClient {
     );
   }
 
-  async loadSession(sessionId: string, cwd: string): Promise<LoadSessionResponse> {
+  async loadSession(
+    sessionId: string,
+    cwd: string,
+    options: { token?: RequestOptions["token"] } = {},
+  ): Promise<LoadSessionResponse> {
     return this.connection.request<LoadSessionResponse>(
       "session/load",
       { sessionId, cwd, mcpServers: [] },
-      { timeoutMs: 30_000 },
+      { timeoutMs: SESSION_LOAD_TIMEOUT_MS, token: options.token },
     );
   }
 
@@ -218,7 +228,11 @@ export class AcpClient {
   }
 
   async prompt(sessionId: string, prompt: ContentBlock[], token: RequestOptions["token"]): Promise<PromptResponse> {
-    return this.connection.request<PromptResponse>("session/prompt", { sessionId, prompt }, { token });
+    return this.connection.request<PromptResponse>(
+      "session/prompt",
+      { sessionId, prompt },
+      { token, timeoutMs: SESSION_PROMPT_TIMEOUT_MS },
+    );
   }
 
   async cancel(sessionId: string): Promise<void> {

@@ -2352,6 +2352,7 @@ function handleHostMessage(message: HostMessage): void {
       break;
     case "inlineMentionAdded": {
       const token = createComposerMentionToken(message.chip);
+      input.focus();
       if (pendingMentionRange) {
         insertMentionToken(input, token, pendingMentionRange);
         pendingMentionRange = undefined;
@@ -2362,7 +2363,6 @@ function handleHostMessage(message: HostMessage): void {
         placeCaretAfter(spacer);
       }
       composerChanged();
-      input.focus();
       break;
     }
     case "insertText":
