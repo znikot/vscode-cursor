@@ -1293,9 +1293,26 @@ function switchComposerSession(nextSessionId: string | null | undefined): void {
   restoreAttachmentBarForSession(nextSessionId);
 }
 
+function sessionTabStateMarkup(stateClass: string): string {
+  if (stateClass === "busy") {
+    return `<span class="session-tab-state busy" data-state="busy"><span class="spinner" aria-label="running"></span></span>`;
+  }
+  if (stateClass === "connecting") {
+    return `<span class="session-tab-state connecting" data-state="connecting"><span class="spinner" aria-label="connecting"></span></span>`;
+  }
+  return `<span class="session-tab-state idle" data-state="idle" aria-hidden="true"></span>`;
+}
+
+function applySessionTabState(stateEl: HTMLElement, stateClass: string): void {
+  if (stateEl.dataset.state === stateClass) {
+    return;
+  }
+  stateEl.outerHTML = sessionTabStateMarkup(stateClass);
+}
+
 function sessionTabInnerHtml(tab: OpenSessionTab, stateClass: string): string {
   const indicator = `<span class="session-tab-indicator">
-    <span class="session-tab-state ${stateClass}" aria-hidden="true"></span>
+    ${sessionTabStateMarkup(stateClass)}
     <button type="button" class="ghost session-tab-close" aria-label="Close session" title="Close session">${icon("close")}</button>
   </span>`;
   const label = `<span class="session-tab-label">${escapeHtml(tab.title)}</span>`;
@@ -1376,7 +1393,7 @@ function renderOpenTabs(tabs: OpenSessionTab[]): void {
         const stateClass = tab.connecting ? "connecting" : tab.busy ? "busy" : "idle";
         const stateEl = button.querySelector<HTMLElement>(".session-tab-state");
         if (stateEl) {
-          stateEl.className = `session-tab-state ${stateClass}`;
+          applySessionTabState(stateEl, stateClass);
         }
         const labelEl = button.querySelector<HTMLElement>(".session-tab-label");
         if (labelEl) {

@@ -279,27 +279,18 @@ body {
   flex-direction: row;
 }
 
-.session-tab-state.busy {
-  opacity: 1;
-  background: var(--vscode-progressBar-background, var(--vscode-focusBorder));
-  animation: session-tab-pulse 1.2s ease-in-out infinite;
-}
-
+.session-tab-state.busy,
 .session-tab-state.connecting {
+  width: auto;
+  height: auto;
+  border-radius: 0;
+  background: transparent;
   opacity: 1;
-  background: var(--vscode-editorWarning-foreground, #cca700);
 }
 
-@keyframes session-tab-pulse {
-  0%,
-  100% {
-    transform: scale(1);
-    opacity: 1;
-  }
-  50% {
-    transform: scale(0.85);
-    opacity: 0.65;
-  }
+.session-tab-state.connecting .spinner {
+  border-color: var(--vscode-editorWarning-foreground, #cca700);
+  border-right-color: transparent;
 }
 
 .session-tab-tip {
