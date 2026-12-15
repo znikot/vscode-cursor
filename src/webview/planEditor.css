@@ -55,6 +55,7 @@ body {
 .codicon-zoom-out:before { content: "\eb82"; }
 .codicon-screen-full:before { content: "\eb4c"; }
 .codicon-screen-normal:before { content: "\eb4d"; }
+.codicon-move:before { content: "\eb22"; }
 
 button.primary {
   background: var(--vscode-button-background);
@@ -260,6 +261,11 @@ button.ghost {
   background: var(--vscode-toolbar-hoverBackground);
 }
 
+.mermaid-tool-btn.active {
+  background: var(--vscode-toolbar-hoverBackground);
+  color: var(--vscode-focusBorder);
+}
+
 .mermaid-zoom-label {
   min-width: 3.2em;
   text-align: center;
@@ -269,23 +275,57 @@ button.ghost {
 }
 
 .mermaid-viewport {
-  overflow: auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
   max-height: min(520px, 70vh);
+  min-height: min(360px, 55vh);
   padding: 8px 12px 12px;
+  overscroll-behavior: auto;
+}
+
+.mermaid-viewport.mermaid-viewport-fit {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+}
+
+.mermaid-viewport.mermaid-scrollable {
+  display: block;
+  overflow: auto;
+}
+
+.mermaid-viewport.mermaid-pan-active {
+  cursor: grab;
+}
+
+.mermaid-viewport.mermaid-pan-active:active {
+  cursor: grabbing;
+}
+
+.mermaid-zoom-canvas {
+  display: block;
+  box-sizing: content-box;
+  overflow: visible;
+  flex-shrink: 0;
 }
 
 .mermaid-zoom-inner {
-  display: inline-block;
-  min-width: min-content;
-}
-
-.mermaid {
-  text-align: center;
-}
-
-.mermaid svg {
   display: block;
-  height: auto;
+  overflow: visible;
+  box-sizing: border-box;
+}
+
+.mermaid-shell .mermaid {
+  text-align: center;
+  overflow: visible;
+}
+
+.mermaid-shell .mermaid svg {
+  display: block;
+  max-width: none;
 }
 
 .mermaid-error {
@@ -330,19 +370,53 @@ button.ghost {
 .mermaid-fs-stage {
   flex: 1;
   min-height: 0;
-  overflow: auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
   padding: 16px;
+}
+
+.mermaid-fs-stage.mermaid-viewport-fit {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+}
+
+.mermaid-fs-stage.mermaid-scrollable {
+  display: block;
+  overflow: auto;
+}
+
+.mermaid-fs-stage.mermaid-pan-active {
   cursor: grab;
 }
 
-.mermaid-fs-stage:active {
+.mermaid-fs-stage.mermaid-pan-active:active {
   cursor: grabbing;
 }
 
+.mermaid-fs-canvas {
+  display: block;
+  box-sizing: content-box;
+  overflow: visible;
+  flex-shrink: 0;
+}
+
 .mermaid-fs-inner {
-  display: inline-block;
-  transform-origin: center top;
-  margin: 0 auto;
+  display: block;
+  overflow: visible;
+  box-sizing: border-box;
+}
+
+.mermaid-fullscreen .mermaid {
+  overflow: visible;
+}
+
+.mermaid-fullscreen .mermaid svg {
+  display: block;
+  max-width: none;
 }
 
 .plan-markdown {

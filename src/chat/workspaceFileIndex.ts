@@ -133,27 +133,6 @@ function sortSearchEntries(
   return a.label.localeCompare(b.label);
 }
 
-function openTabOnlyList(
-  files: FileSearchEntry[],
-  directories: FileSearchEntry[],
-  openPaths: string[],
-  createEntryForPath: MentionFileSearchParams["createEntryForPath"],
-  limit: number,
-): FileSearchEntry[] {
-  const byPath = entryIndexByPath(files, directories);
-  const result: FileSearchEntry[] = [];
-  for (const openPath of openPaths) {
-    let entry = byPath.get(normalizeFsPath(openPath));
-    if (!entry && createEntryForPath) {
-      entry = createEntryForPath(openPath);
-    }
-    if (entry && !entry.isDirectory) {
-      result.push(entry);
-    }
-  }
-  return result.slice(0, limit);
-}
-
 /** Filter and sort file + directory entries for the @ picker (files before folders). */
 export function filterWorkspaceEntries(
   files: FileSearchEntry[],
@@ -165,10 +144,20 @@ export function filterWorkspaceEntries(
   const limit = options.limit ?? WORKSPACE_FILE_SEARCH_RESULT_LIMIT;
   const openPaths = options.prioritizedOpenPaths;
 
+  const byPath = entryIndexByPath(files, directories);
   if (needle.length === 0 && openPaths && openPaths.length > 0) {
-    return openTabOnlyList(files, directories, openPaths, options.createEntryForPath, limit);
+    for (const openPath of openPaths) {
+      const normalized = normalizeFsPath(openPath);
+      if (byPath.has(normalized)) {
+        continue;
+      }
+      const entry = options.createEntryForPath?.(openPath);
+      if (entry && !entry.isDirectory) {
+        files.push(entry);
+        byPath.set(normalized, entry);
+      }
+    }
   }
-
   const pool = [...files, ...directories];
   const matched =
     needle.length === 0

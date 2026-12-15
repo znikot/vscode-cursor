@@ -229,20 +229,42 @@ export interface BuildSearchEntriesOptions {
   limit?: number;
 }
 
+function entryMatchesNeedle(entry: FileSearchEntry, needle: string): boolean {
+  const lower = needle.toLowerCase();
+  return entry.label.toLowerCase().includes(lower) || entry.description.toLowerCase().includes(lower);
+}
+
 /** Non-empty `@` query: recursive search under the workspace root (no `findFiles` index). */
 export async function buildMentionSearchEntries(options: BuildSearchEntriesOptions): Promise<FileSearchEntry[]> {
   const limit = options.limit ?? WORKSPACE_FILE_SEARCH_RESULT_LIMIT;
-  const hits = await findWorkspaceHits(options.rootFsPath, options.query);
+  const needle = options.query.trim();
+  const hits = await findWorkspaceHits(options.rootFsPath, needle);
   const files: FileSearchEntry[] = [];
   const directories: FileSearchEntry[] = [];
+  const seen = new Set<string>();
   for (const { path: absPath, isDirectory } of hits) {
     const entry = options.createEntry(absPath, isDirectory);
     if (!entry) {
       continue;
     }
+    seen.add(path.normalize(absPath));
     if (isDirectory) {
       directories.push(entry);
     } else {
+      files.push(entry);
+    }
+  }
+  if (needle.length > 0 && options.openPaths?.length) {
+    for (const openPath of options.openPaths) {
+      const normalized = path.normalize(openPath);
+      if (seen.has(normalized)) {
+        continue;
+      }
+      const entry = options.createEntry(normalized, false);
+      if (!entry || entry.isDirectory || !entryMatchesNeedle(entry, needle)) {
+        continue;
+      }
+      seen.add(normalized);
       files.push(entry);
     }
   }

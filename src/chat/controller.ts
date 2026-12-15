@@ -51,10 +51,9 @@ import {
   withFastParam,
 } from "./modelId.ts";
 import { chipToPromptSection, diagnosticsChip, fileChip, selectionChip } from "./context.ts";
-import { WORKSPACE_FILE_SEARCH_RESULT_LIMIT } from "./workspaceFileIndex.ts";
+import { WORKSPACE_FILE_SEARCH_RESULT_LIMIT, filterWorkspaceEntries } from "./workspaceFileIndex.ts";
 import {
   buildMentionSearchEntries,
-  entriesForOpenTabPaths,
   shouldListWorkspaceName,
   sortDirectoryListingEntries,
 } from "./workspaceFileSearch.ts";
@@ -3350,11 +3349,15 @@ export class ChatController implements vscode.Disposable {
 
     let entries: FileSearchEntry[];
     if (needle.length === 0) {
-      if (openPaths.length > 0) {
-        entries = entriesForOpenTabPaths(openPaths, (fsPath) => createEntry(fsPath, false), WORKSPACE_FILE_SEARCH_RESULT_LIMIT);
-      } else {
-        entries = await this.listWorkspaceDirectory("");
-      }
+      const listing = await this.listWorkspaceDirectory("");
+      const files = listing.filter((entry) => !entry.isDirectory);
+      const directories = listing.filter((entry) => entry.isDirectory);
+      entries = filterWorkspaceEntries(files, directories, {
+        query: "",
+        prioritizedOpenPaths: openPaths,
+        createEntryForPath: (fsPath) => createEntry(fsPath, false),
+        limit: WORKSPACE_FILE_SEARCH_RESULT_LIMIT,
+      });
     } else if (root) {
       entries = await buildMentionSearchEntries({
         rootFsPath: root.fsPath,
