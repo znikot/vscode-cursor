@@ -39,6 +39,28 @@ const styles = {
   minify: !watch,
 };
 
+/** @type {import('esbuild').BuildOptions} */
+const planEditor = {
+  entryPoints: [{ in: "src/webview/planEditorMain.ts", out: "planEditor" }],
+  bundle: true,
+  platform: "browser",
+  format: "iife",
+  target: "es2022",
+  outdir: "dist",
+  sourcemap: true,
+  minify: !watch,
+  logLevel: "info",
+};
+
+/** @type {import('esbuild').BuildOptions} */
+const planEditorStyles = {
+  entryPoints: [{ in: "src/webview/planEditor.css", out: "planEditor" }],
+  bundle: true,
+  outdir: "dist",
+  logLevel: "info",
+  minify: !watch,
+};
+
 function copyCodicons() {
   mkdirSync("dist", { recursive: true });
   copyFileSync("node_modules/@vscode/codicons/dist/codicon.ttf", "dist/codicon.ttf");
@@ -46,10 +68,22 @@ function copyCodicons() {
 
 if (watch) {
   copyCodicons();
-  const contexts = await Promise.all([esbuild.context(extension), esbuild.context(webview), esbuild.context(styles)]);
+  const contexts = await Promise.all([
+    esbuild.context(extension),
+    esbuild.context(webview),
+    esbuild.context(styles),
+    esbuild.context(planEditor),
+    esbuild.context(planEditorStyles),
+  ]);
   await Promise.all(contexts.map((ctx) => ctx.watch()));
 } else {
-  await Promise.all([esbuild.build(extension), esbuild.build(webview), esbuild.build(styles)]);
+  await Promise.all([
+    esbuild.build(extension),
+    esbuild.build(webview),
+    esbuild.build(styles),
+    esbuild.build(planEditor),
+    esbuild.build(planEditorStyles),
+  ]);
   copyCodicons();
   console.log("dist/codicon.ttf");
 }

@@ -25,8 +25,10 @@ import {
   type ChatItem,
   type ContextChip,
   type NoticeItem,
+  type ModeSwitchItem,
   type PermissionItem,
   type PlanItem,
+  type PlanLinkItem,
   type ThinkingItem,
   type ToolDiff,
   type UserItem,
@@ -90,6 +92,30 @@ import { contentText } from "../acp/contentHelpers.ts";
 import { flattenSessionConfigOptions } from "../acp/sessionConfigHelpers.ts";
 import { delayMs, errorMessage } from "../util/errors.ts";
 import { placementForIncomingUserChunk } from "./transcriptOrder.ts";
+import {
+  isCursorPlanUri,
+  isPlanMarkdownPath,
+  normalizeTodoStatus,
+  parsePlanFile,
+  type PlanTodo,
+} from "../plans/planFileFormat.ts";
+import { bindPlanSession, lookupPlanSession, lookupPlanUriForSession } from "../plans/planBindings.ts";
+import { resolvePlanSessionId } from "../plans/planSession.ts";
+import type { PlanCatalogEntryView } from "./protocol.ts";
+import { scanPlanCatalog, type PlanCatalogEntry } from "../plans/planIndex.ts";
+import { mergeRecentPlans } from "../plans/planIndex.ts";
+import { searchPlanCatalog } from "../plans/planSearch.ts";
+import type { PlanCatalogPayload } from "./protocol.ts";
+import { openPlanInEditor } from "../plans/openPlan.ts";
+import {
+  applyTodoSnapshotsToPlanFile,
+  mergeTodoSnapshotsIntoDocument,
+  parseCursorUpdateTodosNotification,
+  parseTodosFromToolInput,
+  snapshotsFromPlanEntries,
+  type AcpTodoSnapshot,
+} from "../plans/planTodoSync.ts";
+import { modeLabelForId, parseSwitchModeInput } from "../plans/switchModeInput.ts";
 
 type Sink = (message: HostMessage) => void | PromiseLike<boolean>;
 
@@ -131,6 +157,7 @@ const SESSION_LOAD_DRAIN_ON_SEND_MS = 3_000;
 const SESSION_PROMPT_IDLE_TIMEOUT_MS = 10 * 60_000;
 const TURN_WATCHDOG_TICK_MS = 15_000;
 const PERMISSION_NUDGE_MS = 25_000;
+const MODE_SWITCH_TIMEOUT_MS = 15_000;
 
 /**
  * Owns the ACP connection, the current session and the transcript, and is the
@@ -216,12 +243,21 @@ export class ChatController implements vscode.Disposable {
   private readonly uiTranscriptOffset = new Map<string, number>();
   /** Sessions that completed `session/load` or `session/new` on the current agent connection. */
   private readonly agentSyncedSessionIds = new Set<string>();
+  private planCatalog: PlanCatalogPayload = { recent: [] };
+  private activePlanUri: string | undefined;
+  private planTranscriptItemId: string | undefined;
+  private planChatTodosCache: PlanTodo[] = [];
+  /** Plan files already linked this session (avoid treating reads as new plans). */
+  private readonly linkedPlanPaths = new Set<string>();
+  private readonly planBuildStateListeners = new Set<() => void>();
+
   constructor(context: vscode.ExtensionContext, log: vscode.LogOutputChannel) {
     this.context = context;
     this.loadPermissionGrants();
     this.log = log;
     this.shellOutputChannel = vscode.window.createOutputChannel("Cursor Agent — Shell");
     this.loadStoredOpenTabs();
+    void this.refreshPlanCatalog();
     this.planUsageRefresh = setInterval(() => void this.refreshPlanUsage(), 5 * 60_000);
     void this.refreshPlanUsage();
   }
@@ -257,6 +293,14 @@ export class ChatController implements vscode.Disposable {
     void this.ensureReady();
   }
 
+  get extensionContext(): vscode.ExtensionContext {
+    return this.context;
+  }
+
+  get currentSessionId(): string | null {
+    return this.sessionId;
+  }
+
   getState(): ViewState {
     const slice = this.transcriptSliceForUi();
     return {
@@ -269,9 +313,222 @@ export class ChatController implements vscode.Disposable {
       openTabs: this.buildOpenTabs(),
       connecting: this.connecting,
       compactChat: getConfig().compactChat,
+      planCatalog: this.planCatalog,
       ...(this.sessionLoading ? { sessionLoading: this.sessionLoading } : {}),
       ...(this.error ? { error: this.error } : {}),
     };
+  }
+
+  private async enrichCatalogEntries(entries: PlanCatalogEntry[]): Promise<PlanCatalogEntryView[]> {
+    const views: PlanCatalogEntryView[] = [];
+    for (const entry of entries) {
+      const uri = vscode.Uri.file(entry.uri);
+      let docSessionId: string | undefined;
+      try {
+        const raw = await vscode.workspace.fs.readFile(uri);
+        const doc = parsePlanFile(Buffer.from(raw).toString("utf8"));
+        docSessionId = doc.sessionId;
+      } catch {
+        // skip unreadable
+      }
+      const sessionId = resolvePlanSessionId(this.context, uri, docSessionId ? { sessionId: docSessionId } : undefined);
+      views.push({
+        uri: entry.uri,
+        name: entry.name,
+        mtimeMs: entry.mtimeMs,
+        scope: entry.scope,
+        ...(sessionId ? { sessionId } : {}),
+      });
+    }
+    return views;
+  }
+
+  async refreshPlanCatalog(): Promise<void> {
+    const scanned = await scanPlanCatalog(workspaceCwd());
+    const recent = await this.enrichCatalogEntries(mergeRecentPlans(scanned.workspace, scanned.home));
+    this.planCatalog = { recent };
+    this.post({ type: "planCatalog", catalog: this.planCatalog });
+  }
+
+  async searchPlans(query: string, requestId: number): Promise<void> {
+    const { results, query: normalized } = await searchPlanCatalog(query, workspaceCwd());
+    const enriched = await this.enrichCatalogEntries(results);
+    this.post({
+      type: "planSearchResults",
+      payload: { requestId, query: normalized, results: enriched },
+    });
+  }
+
+  async startNewPlan(): Promise<void> {
+    await this.newSession();
+    await this.setMode("plan");
+    this.postState();
+  }
+
+  async openPlanEditorOnly(planPath: string): Promise<void> {
+    await openPlanInEditor(vscode.Uri.file(planPath), this.log);
+  }
+
+  async openPlanSessionByPath(planPath: string): Promise<void> {
+    const uri = vscode.Uri.file(planPath);
+    this.rememberActivePlan(uri);
+    let docSessionId: string | undefined;
+    try {
+      const raw = await vscode.workspace.fs.readFile(uri);
+      docSessionId = parsePlanFile(Buffer.from(raw).toString("utf8")).sessionId;
+    } catch {
+      // ignore
+    }
+    const sessionId = resolvePlanSessionId(this.context, uri, docSessionId ? { sessionId: docSessionId } : undefined);
+    if (!sessionId) {
+      void vscode.window.showInformationMessage(
+        "Cursor Agent: 此计划尚未关联会话。请先在聊天中创建该计划或使用 Build 绑定会话。",
+      );
+      return;
+    }
+    await this.loadSession(sessionId, { forceReload: false });
+    await this.setMode("plan");
+    this.addContext(fileChip(uri));
+    this.post({ type: "contexts", contexts: this.contexts });
+    this.ensureOpenTabAfterPlanOpen();
+    this.postState();
+  }
+
+  private ensureOpenTabAfterPlanOpen(): void {
+    if (this.sessionId) {
+      this.ensureOpenTab(this.sessionId, this.title);
+      this.postOpenTabs();
+    }
+  }
+
+  async submitBuildPlanPrompt(planUri: vscode.Uri, prompt: string): Promise<void> {
+    this.rememberActivePlan(planUri);
+    await this.send(prompt, [fileChip(planUri)]);
+  }
+
+  private async onPlanFileLinked(fsPath: string, created: boolean): Promise<void> {
+    if (!isCursorPlanUri(fsPath) || !this.sessionId) {
+      return;
+    }
+    const uri = vscode.Uri.file(fsPath);
+    await bindPlanSession(this.context, uri, this.sessionId);
+    this.rememberActivePlan(uri);
+    void this.refreshPlanCatalog();
+    if (!getConfig().autoOpenPlan) {
+      if (created) {
+        this.upsertPlanLink(uri);
+      }
+      return;
+    }
+    if (created) {
+      await openPlanInEditor(uri);
+    }
+  }
+
+  private upsertPlanLink(uri: vscode.Uri): void {
+    const planUri = uri.toString();
+    const existing = this.items.find((item): item is PlanLinkItem => item.kind === "plan_link");
+    const title = path.basename(uri.fsPath).replace(/\.plan\.md$/u, "");
+    if (existing) {
+      this.patchItem(existing.id, { planUri, title } as Partial<ChatItem>);
+      return;
+    }
+    this.appendItem({
+      kind: "plan_link",
+      id: nextItemId("plan_link"),
+      planUri,
+      title,
+      at: Date.now(),
+    });
+  }
+
+  private collectPlanPathsFromTool(call: ToolCall | (ToolCallUpdate & { toolCallId: string })): string[] {
+    const paths = new Set<string>();
+    const ingest = (value: unknown): void => {
+      if (typeof value === "string" && isCursorPlanUri(value)) {
+        paths.add(value);
+      }
+    };
+    ingest(call.rawInput && typeof call.rawInput === "object" ? (call.rawInput as { path?: string }).path : undefined);
+    if (typeof call.rawInput === "string") {
+      try {
+        const parsed = JSON.parse(call.rawInput) as { path?: string };
+        ingest(parsed.path);
+      } catch {
+        // ignore
+      }
+    }
+    for (const location of call.locations ?? []) {
+      ingest(location.path);
+    }
+    if (call.content) {
+      for (const block of call.content as { type?: string; path?: string }[]) {
+        if (block.type === "diff" && block.path) {
+          ingest(block.path);
+        }
+      }
+    }
+    return [...paths];
+  }
+
+  private refreshLinkedPlanPathsFromTranscript(): void {
+    this.linkedPlanPaths.clear();
+    for (const item of this.items) {
+      if (item.kind === "plan_link") {
+        try {
+          this.linkedPlanPaths.add(vscode.Uri.parse(item.planUri).fsPath);
+        } catch {
+          // ignore
+        }
+      }
+    }
+  }
+
+  private planPathsWrittenByTool(call: ToolCall | (ToolCallUpdate & { toolCallId: string })): string[] {
+    const paths = this.collectPlanPathsFromTool(call);
+    if (paths.length === 0) {
+      return [];
+    }
+    const kind = String(call.kind ?? "").toLowerCase();
+    if (kind === "read" || kind === "search" || kind === "fetch") {
+      return [];
+    }
+    if (kind === "edit" || kind === "write" || kind === "delete") {
+      return paths;
+    }
+    const name = String(call.name ?? call.title ?? "").toLowerCase();
+    if (/create_plan|createplan|write|strreplace|apply_patch|editnotebook/i.test(name)) {
+      return paths;
+    }
+    if (call.content) {
+      for (const block of call.content as { type?: string; path?: string; newText?: string }[]) {
+        if (block.type === "diff" && block.path && isCursorPlanUri(block.path) && block.newText !== undefined) {
+          return paths;
+        }
+      }
+    }
+    return [];
+  }
+
+  private shouldShowPlanTodosInChat(): boolean {
+    if (this.mode === "plan") {
+      return true;
+    }
+    if (this.activePlanUri) {
+      return true;
+    }
+    if (this.sessionId && lookupPlanUriForSession(this.context, this.sessionId)) {
+      return true;
+    }
+    if (this.items.some((item) => item.kind === "plan" || item.kind === "plan_link")) {
+      return true;
+    }
+    for (const chip of this.contexts) {
+      if (chip.path && isPlanMarkdownPath(chip.path)) {
+        return true;
+      }
+    }
+    return false;
   }
 
   private resetTranscriptUiWindow(sessionId: string, total: number): void {
@@ -475,10 +732,34 @@ export class ChatController implements vscode.Disposable {
     this.post({ type: "state", state: this.getState() });
   }
 
+  onPlanBuildStateChange(listener: () => void): vscode.Disposable {
+    this.planBuildStateListeners.add(listener);
+    return new vscode.Disposable(() => this.planBuildStateListeners.delete(listener));
+  }
+
+  isPlanBuildBusy(planUri: vscode.Uri): boolean {
+    const sessionId = lookupPlanSession(this.context, planUri);
+    if (!sessionId) {
+      return false;
+    }
+    return this.busyBySession.get(sessionId) ?? false;
+  }
+
+  private emitPlanBuildStateChange(): void {
+    for (const listener of this.planBuildStateListeners) {
+      listener();
+    }
+  }
+
+  private setSessionBusyInMap(sessionId: string, busy: boolean): void {
+    this.busyBySession.set(sessionId, busy);
+    this.emitPlanBuildStateChange();
+  }
+
   private setBusy(busy: boolean): void {
     const wasBusy = this.busy;
     if (this.sessionId) {
-      this.busyBySession.set(this.sessionId, busy);
+      this.setSessionBusyInMap(this.sessionId, busy);
     }
     if (this.busy === busy) {
       this.postOpenTabs();
@@ -541,7 +822,7 @@ export class ChatController implements vscode.Disposable {
       ...(this.usage ? { usage: this.usage } : {}),
       workspace: workspaceCwd(),
     });
-    this.busyBySession.set(sessionId, this.busy);
+    this.setSessionBusyInMap(sessionId, this.busy);
   }
 
   /** Last user/assistant activity time shown in the session tab hover tooltip. */
@@ -751,6 +1032,9 @@ export class ChatController implements vscode.Disposable {
     if (options.warn) {
       this.addNotice("warn", "Showing cached messages; the agent could not refresh this session.");
     }
+    this.refreshLinkedPlanPathsFromTranscript();
+    this.enrichPlanItemsWithBoundUri(sessionId);
+    this.rebindPlanTodoState(sessionId);
   }
 
   private cancelActiveSessionLoad(): void {
@@ -1022,6 +1306,7 @@ export class ChatController implements vscode.Disposable {
     });
     this.client = client;
     client.onSessionUpdate((envelope) => this.handleUpdate(envelope));
+    client.onCursorUpdateTodos((params) => this.handleCursorUpdateTodos(params));
     client.onExit(() => this.handleAgentExit());
     client.setPermissionHandler((request) => this.askPermission(request));
 
@@ -1143,7 +1428,7 @@ export class ChatController implements vscode.Disposable {
       this.configOptions = [];
       this.applySessionState(response.modes, response.models, response.configOptions);
       this.ensureOpenTab(this.sessionId, this.title);
-      this.busyBySession.set(this.sessionId, false);
+      this.setSessionBusyInMap(this.sessionId, false);
       this.persistSession(this.sessionId);
       this.log.info(`session ready: ${this.sessionId} (mode ${this.mode}, ${this.models.length} models)`);
       this.markAgentSessionSynced(this.sessionId);
@@ -1267,6 +1552,8 @@ export class ChatController implements vscode.Disposable {
       }
       await this.persistSnapshotAndActivateUi(sessionId);
       this.markAgentSessionSynced(sessionId);
+      this.enrichPlanItemsWithBoundUri(sessionId);
+      this.rebindPlanTodoState(sessionId);
       void this.applyConfiguredSessionDefaults();
       void this.refreshSessions();
     } finally {
@@ -1288,6 +1575,7 @@ export class ChatController implements vscode.Disposable {
     this.openTabIds.splice(index, 1);
     this.tabMeta.delete(sessionId);
     this.busyBySession.delete(sessionId);
+    this.emitPlanBuildStateChange();
     this.sessionSnapshots.delete(sessionId);
     this.agentSyncedSessionIds.delete(sessionId);
     this.uiTranscriptOffset.delete(sessionId);
@@ -1770,7 +2058,7 @@ export class ChatController implements vscode.Disposable {
       }
       cancellation.dispose();
       if (this.sendGeneration === generation) {
-        this.busyBySession.set(sessionId, false);
+        this.setSessionBusyInMap(sessionId, false);
         this.syncCurrentTabMeta();
         this.postOpenTabs();
         if (this.sessionId === sessionId) {
@@ -1784,7 +2072,7 @@ export class ChatController implements vscode.Disposable {
   }
 
   private async promptWithTransportRetry(
-    sessionId: string,
+    _sessionId: string,
     blocks: ContentBlock[],
     token: vscode.CancellationToken,
     generation: number,
@@ -1948,6 +2236,10 @@ export class ChatController implements vscode.Disposable {
     this.activeThinkingId = undefined;
     this.activeUserId = undefined;
     this.pendingUserRaw = undefined;
+    this.planTranscriptItemId = undefined;
+    this.planChatTodosCache = [];
+    this.activePlanUri = undefined;
+    this.linkedPlanPaths.clear();
     if (options?.notifyWebview !== false) {
       this.post({ type: "cleared" });
     }
@@ -2057,7 +2349,7 @@ export class ChatController implements vscode.Disposable {
       kind === "tool_call" ||
       kind === "user_message_chunk"
     ) {
-      this.busyBySession.set(sessionId, true);
+      this.setSessionBusyInMap(sessionId, true);
       this.postOpenTabs();
     }
     if (kind === "session_info_update") {
@@ -2279,9 +2571,14 @@ export class ChatController implements vscode.Disposable {
       case "subagent_update":
       case "session_message":
       case "session_message_chunk":
-      case "plan_removed":
-        this.log.debug(`ignoring session update: ${kind}`);
+      case "plan_removed": {
+        for (const item of [...this.items]) {
+          if (item.kind === "plan" || item.kind === "plan_link") {
+            this.removeItem(item.id);
+          }
+        }
         break;
+      }
       default:
         this.log.debug(`unknown session update: ${kind}`);
         break;
@@ -2360,6 +2657,9 @@ export class ChatController implements vscode.Disposable {
   }
 
   private upsertTool(call: ToolCall | (ToolCallUpdate & { toolCallId: string }), isUpdate = false): void {
+    if (String(call.kind ?? "") === "switch_mode") {
+      return;
+    }
     const toolCallId = String(call.toolCallId ?? "");
     if (!toolCallId) {
       return;
@@ -2390,6 +2690,10 @@ export class ChatController implements vscode.Disposable {
           ...(next.terminalId ? { terminalId: next.terminalId } : {}),
           ...(next.completedAt !== undefined ? { completedAt: next.completedAt } : {}),
         });
+        if (next.status === "completed") {
+          this.tryApplyTodosFromTool(call);
+          this.notifyPlanPathsFromTool(call);
+        }
       }
       return;
     }
@@ -2421,23 +2725,190 @@ export class ChatController implements vscode.Disposable {
     );
     this.appendItem(base);
     this.toolByCallId.set(toolCallId, base.id);
+    if (base.status === "completed") {
+      this.tryApplyTodosFromTool(call);
+      this.notifyPlanPathsFromTool(call);
+    }
+  }
+
+  private notifyPlanPathsFromTool(call: ToolCall | (ToolCallUpdate & { toolCallId: string })): void {
+    if (call.status !== "completed") {
+      return;
+    }
+    for (const planPath of this.planPathsWrittenByTool(call)) {
+      const created = !this.linkedPlanPaths.has(planPath);
+      this.linkedPlanPaths.add(planPath);
+      void this.onPlanFileLinked(planPath, created);
+    }
+  }
+
+  private rebindPlanTodoState(sessionId: string): void {
+    this.planTranscriptItemId = undefined;
+    for (const item of this.items) {
+      if (item.kind === "plan") {
+        this.planTranscriptItemId = item.id;
+        this.planChatTodosCache = item.entries.map((entry, index) => ({
+          id: `todo-${index + 1}`,
+          content: entry.content,
+          status: normalizeTodoStatus(entry.status),
+        }));
+        break;
+      }
+    }
+    const uri = lookupPlanUriForSession(this.context, sessionId);
+    if (!uri) {
+      return;
+    }
+    this.rememberActivePlan(uri);
+    void this.seedPlanTodosFromUri(uri);
+  }
+
+  private async seedPlanTodosFromUri(uri: vscode.Uri): Promise<void> {
+    try {
+      const text = Buffer.from(await vscode.workspace.fs.readFile(uri)).toString("utf8");
+      const doc = parsePlanFile(text, path.basename(uri.fsPath).replace(/\.plan\.md$/u, ""));
+      this.planChatTodosCache = doc.todos;
+      this.upsertPlanChatItem(doc.todos);
+    } catch {
+      // unreadable plan file
+    }
+  }
+
+  private rememberActivePlan(uri: vscode.Uri): void {
+    this.activePlanUri = uri.toString();
+  }
+
+  private resolvePlanUriForTodoSync(sessionId?: string | null): vscode.Uri | undefined {
+    if (this.activePlanUri) {
+      return vscode.Uri.parse(this.activePlanUri);
+    }
+    const sid = sessionId ?? this.sessionId;
+    if (sid) {
+      const bound = lookupPlanUriForSession(this.context, sid);
+      if (bound) {
+        return bound;
+      }
+    }
+    for (const chip of this.contexts) {
+      if (chip.path && isPlanMarkdownPath(chip.path)) {
+        return vscode.Uri.file(this.resolveToolFilePath(chip.path));
+      }
+    }
+    return undefined;
+  }
+
+  private handleCursorUpdateTodos(params: unknown): void {
+    const parsed = parseCursorUpdateTodosNotification(params);
+    if (!parsed) {
+      return;
+    }
+    const record = params as Record<string, unknown>;
+    const sessionId = typeof record.sessionId === "string" ? record.sessionId : this.sessionId;
+    void this.syncPlanTodoSnapshots(parsed.todos, parsed.merge, sessionId);
+  }
+
+  private tryApplyTodosFromTool(call: ToolCall | (ToolCallUpdate & { toolCallId: string })): void {
+    const parsed = parseTodosFromToolInput(call.rawInput);
+    if (!parsed) {
+      return;
+    }
+    void this.syncPlanTodoSnapshots(parsed.todos, parsed.merge, this.sessionId);
+  }
+
+  private async syncPlanTodoSnapshots(
+    snapshots: AcpTodoSnapshot[],
+    merge: boolean,
+    sessionId?: string | null,
+    options?: { showInChat?: boolean },
+  ): Promise<void> {
+    if (snapshots.length === 0) {
+      return;
+    }
+    const showInChat = options?.showInChat ?? this.shouldShowPlanTodosInChat();
+    const uri = this.resolvePlanUriForTodoSync(sessionId);
+    if (uri) {
+      const doc = await applyTodoSnapshotsToPlanFile(uri, snapshots, merge);
+      if (doc) {
+        this.planChatTodosCache = doc.todos;
+        if (showInChat) {
+          this.upsertPlanChatItem(doc.todos);
+        }
+        void this.refreshPlanCatalog();
+        this.log.debug(`plan todo sync: wrote ${snapshots.length} update(s) to ${uri.fsPath}`);
+        return;
+      }
+    }
+    const merged = mergeTodoSnapshotsIntoDocument(
+      { name: "Plan", overview: "", todos: this.planChatTodosCache, body: "" },
+      snapshots,
+      merge,
+    );
+    this.planChatTodosCache = merged.todos;
+    if (showInChat) {
+      this.upsertPlanChatItem(merged.todos);
+    }
+    this.log.debug(`plan todo sync: updated chat only (${snapshots.length} todos, merge=${merge})`);
+  }
+
+  private planUriForChatPlanItem(): string | undefined {
+    const uri = this.resolvePlanUriForTodoSync(this.sessionId);
+    return uri?.toString();
+  }
+
+  private enrichPlanItemsWithBoundUri(sessionId: string): void {
+    const bound = lookupPlanUriForSession(this.context, sessionId);
+    if (!bound) {
+      return;
+    }
+    const planUri = bound.toString();
+    for (const item of this.items) {
+      if (item.kind === "plan" && item.planUri !== planUri) {
+        this.patchItem(item.id, { planUri } as Partial<ChatItem>);
+      }
+    }
+  }
+
+  private upsertPlanChatItem(todos: PlanTodo[]): void {
+    const entries = todos.map((todo) => ({
+      content: todo.content,
+      priority: todo.priority ?? "medium",
+      status: todo.status,
+    }));
+    const planPatch = (() => {
+      const planUri = this.planUriForChatPlanItem();
+      return planUri ? { planUri } : {};
+    })();
+    if (this.planTranscriptItemId) {
+      const existing = this.itemById.get(this.planTranscriptItemId);
+      if (existing?.kind === "plan") {
+        this.patchItem(this.planTranscriptItemId, { entries, ...planPatch } as Partial<ChatItem>);
+        return;
+      }
+    }
+    for (const item of this.items) {
+      if (item.kind === "plan") {
+        this.planTranscriptItemId = item.id;
+        this.patchItem(item.id, { entries, ...planPatch } as Partial<ChatItem>);
+        return;
+      }
+    }
+    const planItem: PlanItem = {
+      kind: "plan",
+      id: nextItemId("plan"),
+      entries,
+      at: Date.now(),
+      ...planPatch,
+    };
+    this.appendItem(planItem);
+    this.planTranscriptItemId = planItem.id;
   }
 
   private applyPlan(entries: PlanEntry[] | undefined): void {
     if (!entries || entries.length === 0) {
       return;
     }
-    const existing = this.items.find((item): item is PlanItem => item.kind === "plan");
-    const mapped = entries.map((entry) => ({
-      content: String(entry.content ?? ""),
-      priority: String(entry.priority ?? "medium"),
-      status: String(entry.status ?? "pending"),
-    }));
-    if (existing) {
-      this.patchItem(existing.id, { entries: mapped } as Partial<ChatItem>);
-    } else {
-      this.appendItem({ kind: "plan", id: nextItemId("plan"), entries: mapped, at: Date.now() });
-    }
+    const snapshots = snapshotsFromPlanEntries(entries);
+    void this.syncPlanTodoSnapshots(snapshots, false, this.sessionId, { showInChat: true });
   }
 
   /* ---------------------------- permissions ----------------------------- */
@@ -2545,6 +3016,30 @@ export class ChatController implements vscode.Disposable {
       kind: option.kind,
     }));
 
+    if (kind === "switch_mode") {
+      const parsed = parseSwitchModeInput(request.toolCall.rawInput, request.toolCall.title ?? undefined);
+      const targetModeId = parsed?.targetModeId ?? "agent";
+      if (getConfig().autoApproveModeSwitch === "always") {
+        const option = pickAllowOption(request.options);
+        if (option) {
+          return { outcome: { outcome: "selected", optionId: option.optionId } };
+        }
+      }
+      const id = nextItemId("mode");
+      const item: ModeSwitchItem = {
+        kind: "mode_switch",
+        id,
+        targetModeId,
+        targetModeLabel: modeLabelForId(targetModeId, this.modes),
+        ...(parsed?.explanation ? { explanation: parsed.explanation } : {}),
+        options: displayOptions,
+        expiresAt: Date.now() + MODE_SWITCH_TIMEOUT_MS,
+        at: Date.now(),
+      };
+      this.appendItem(item);
+      return this.pendingModeSwitchPermission(id, item, request, displayOptions);
+    }
+
     const id = nextItemId("perm");
     const item: PermissionItem = {
       kind: "permission",
@@ -2557,25 +3052,60 @@ export class ChatController implements vscode.Disposable {
     };
     this.appendItem(item);
 
+    return this.pendingModeSwitchPermission(id, item, request, displayOptions, PERMISSION_NUDGE_MS);
+  }
+
+  private pendingModeSwitchPermission(
+    id: string,
+    item: PermissionItem | ModeSwitchItem,
+    request: RequestPermissionRequest,
+    displayOptions: { optionId: string; name: string; kind: string }[],
+    nudgeMs = MODE_SWITCH_TIMEOUT_MS,
+  ): Promise<RequestPermissionResponse> {
     return new Promise<RequestPermissionResponse>((resolve) => {
+      const allowOnce = displayOptions.find((option) => option.kind === "allow_once") ?? pickAllowOption(
+        request.options.map((option) => ({ ...option, kind: option.kind })),
+      );
+      const allowOptionId = allowOnce?.optionId;
+
       const nudge = setTimeout(() => {
         if (!this.pendingPermissions.has(id)) {
           return;
         }
-        this.addNotice("info", "Waiting for your approval on the tool request below.");
-      }, PERMISSION_NUDGE_MS);
+        if (item.kind === "permission") {
+          this.addNotice("info", "Waiting for your approval on the tool request below.");
+        }
+      }, nudgeMs === MODE_SWITCH_TIMEOUT_MS ? PERMISSION_NUDGE_MS : nudgeMs);
       nudge.unref?.();
+
+      const timeout =
+        item.kind === "mode_switch" && allowOptionId
+          ? setTimeout(() => {
+              const resolver = this.pendingPermissions.get(id);
+              if (!resolver) {
+                return;
+              }
+              resolver(allowOptionId);
+            }, MODE_SWITCH_TIMEOUT_MS)
+          : undefined;
+      timeout?.unref?.();
 
       this.pendingPermissions.set(id, (optionId) => {
         clearTimeout(nudge);
+        if (timeout) {
+          clearTimeout(timeout);
+        }
         if (optionId === null) {
           this.patchItem(id, { resolved: { optionId: "", label: "Cancelled" } } as Partial<ChatItem>);
           resolve({ outcome: { outcome: "cancelled" } });
           return;
         }
-        const label = displayOptions.find((option) => option.optionId === optionId)?.name ?? optionId;
+        const autoSwitch = item.kind === "mode_switch" && optionId === allowOptionId;
+        const label = autoSwitch
+          ? "Switched automatically"
+          : (displayOptions.find((option) => option.optionId === optionId)?.name ?? optionId);
         this.patchItem(id, {
-          resolved: { optionId, label },
+          resolved: { optionId, label, ...(autoSwitch ? { timedOut: true } : {}) },
         } as Partial<ChatItem>);
         resolve(this.finishPermissionChoice(request, optionId, displayOptions));
       });
@@ -2909,6 +3439,24 @@ export class ChatController implements vscode.Disposable {
       case "permission":
         this.respondPermission(message.id, message.optionId);
         break;
+      case "refreshPlanCatalog":
+        void this.refreshPlanCatalog();
+        break;
+      case "newPlan":
+        void this.startNewPlan();
+        break;
+      case "openPlan":
+        void this.openPlanEditorOnly(message.path);
+        break;
+      case "openPlanSession":
+        void this.openPlanSessionByPath(message.path);
+        break;
+      case "openPlanLink":
+        void this.openPlanEditorOnly(vscode.Uri.parse(message.planUri).fsPath);
+        break;
+      case "searchPlans":
+        void this.searchPlans(message.query, message.requestId);
+        break;
       case "openDiff":
         void this.openDiff(message.toolId, message.index);
         break;
@@ -3015,6 +3563,10 @@ export class ChatController implements vscode.Disposable {
 
   async openFile(filePath: string, line?: number, endLine?: number): Promise<void> {
     const absolute = this.resolveToolFilePath(filePath);
+    if (isPlanMarkdownPath(absolute) && existsSync(absolute)) {
+      await openPlanInEditor(vscode.Uri.file(absolute), this.log);
+      return;
+    }
     try {
       const document = existsSync(absolute)
         ? await vscode.workspace.openTextDocument(vscode.Uri.file(absolute))

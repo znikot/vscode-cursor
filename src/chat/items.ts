@@ -22,8 +22,10 @@ export type ChatItem =
   | ThinkingItem
   | ToolItem
   | PlanItem
+  | PlanLinkItem
   | NoticeItem
-  | PermissionItem;
+  | PermissionItem
+  | ModeSwitchItem;
 
 /** Attachments shown on the user bubble (subset of {@link ContextChip}). */
 export type UserMessageAttachment = Pick<
@@ -99,6 +101,28 @@ export interface PlanItem {
   kind: "plan";
   id: string;
   entries: { content: string; priority: string; status: string }[];
+  /** Bound `.plan.md` for opening in the plan editor (optional on older snapshots). */
+  planUri?: string;
+  at: number;
+}
+
+export interface PlanLinkItem {
+  kind: "plan_link";
+  id: string;
+  planUri: string;
+  title: string;
+  at: number;
+}
+
+export interface ModeSwitchItem {
+  kind: "mode_switch";
+  id: string;
+  targetModeId: string;
+  targetModeLabel: string;
+  explanation?: string;
+  options: { optionId: string; name: string; kind: string }[];
+  resolved?: { optionId: string; label: string; timedOut?: boolean };
+  expiresAt: number;
   at: number;
 }
 

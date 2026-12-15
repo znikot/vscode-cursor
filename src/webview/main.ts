@@ -33,9 +33,11 @@ import {
   clearAssistantMarkdownThrottle,
   renderAssistantMarkdown,
 } from "./markdown.ts";
+import { planTodoStatusIconHtml } from "./planTodoStatus.ts";
 import { createTranscriptAutoScroll } from "./transcriptScroll.ts";
 import { thinkToolSummaryLabel, thinkingSummaryLabel, thoughtBlockOpen } from "./thinkingPresentation";
 import {
+  applyComposerHistory,
   applyMentionQueryText,
   clearComposer,
   commandQueryAtCaret,
@@ -43,6 +45,8 @@ import {
   insertLineBreak,
   insertMentionToken,
   insertPlainText,
+  isComposerRedoKey,
+  isComposerUndoKey,
   mentionQueryAtCaret as composerMentionQuery,
   placeCaretAfter,
   replaceTextRange,
@@ -67,6 +71,11 @@ const $ = <T extends HTMLElement>(selector: string): T => {
 
 const transcript = $("#transcript");
 const sessionHome = $("#sessionHome");
+const planMenu = $("#planMenu");
+const planMenuList = $("#planMenuList");
+const planSearchInput = $<HTMLInputElement>("#planSearch");
+const planMenuHint = $("#planMenuHint");
+const plansButton = $<HTMLButtonElement>("#plansButton");
 const sessionHomeUsageBody = $("#sessionHomeUsageBody");
 const sessionHomeRecentList = $("#sessionHomeRecentList");
 const composerFooter = $<HTMLElement>("footer.composer");
@@ -119,6 +128,11 @@ let mentionSearchTimer: ReturnType<typeof setTimeout> | undefined;
 let slashCommands: SlashCommand[] = [];
 let compactChat = false;
 let openTabs: OpenSessionTab[] = [];
+let planCatalog: import("../chat/protocol.ts").PlanCatalogPayload = { recent: [] };
+let planSearchResults: import("../chat/protocol.ts").PlanCatalogEntryView[] | undefined;
+let planSearchRequestId = 0;
+let planSearchDebounce: ReturnType<typeof setTimeout> | undefined;
+const modeSwitchTimers = new Map<string, ReturnType<typeof setInterval>>();
 let recentSessions: { sessionId: string; title: string; updatedAt?: string }[] = [];
 let sessionTabTip: HTMLDivElement | undefined;
 /** Active session whose composer is shown; draft text is kept per session id. */
@@ -435,16 +449,119 @@ function showIdleHome(): boolean {
   return openTabs.length === 0 && hostSessionLoading === undefined;
 }
 
+function isPlanMenuOpen(): boolean {
+  return !planMenu.classList.contains("hidden");
+}
+
+function closePlanMenu(): void {
+  planMenu.classList.add("hidden");
+  plansButton.classList.remove("active");
+}
+
+function renderPlanMenu(): void {
+  const query = planSearchInput.value.trim();
+  const entries =
+    query.length > 0 && planSearchResults !== undefined ? planSearchResults : planCatalog.recent;
+
+  planMenuHint.classList.toggle("hidden", entries.length > 0 || query.length === 0);
+  planMenuHint.textContent = query.length > 0 ? "没有匹配的计划" : "";
+
+  planMenuList.textContent = "";
+  const newRow = document.createElement("button");
+  newRow.type = "button";
+  newRow.className = "menu-row";
+  newRow.innerHTML = `${icon("add")} 新建计划`;
+  newRow.addEventListener("click", () => {
+    post({ type: "newPlan" });
+    closePlanMenu();
+  });
+  planMenuList.appendChild(newRow);
+
+  if (query.length === 0 && entries.length > 0) {
+    const heading = document.createElement("div");
+    heading.className = "menu-heading";
+    heading.textContent = "最近 10 个计划";
+    planMenuList.appendChild(heading);
+  }
+
+  for (const entry of entries) {
+    const row = document.createElement("div");
+    row.className = "plan-menu-row";
+
+    const text = document.createElement("div");
+    text.className = "plan-menu-row-text";
+    const subtitle = entry.scope === "workspace" ? "工作区" : "用户目录";
+    text.innerHTML = `<span class="plan-menu-row-title">${escapeHtml(entry.name)}</span><span class="plan-menu-row-sub">${escapeHtml(subtitle)}</span>`;
+
+    const actions = document.createElement("div");
+    actions.className = "plan-menu-row-actions";
+
+    const openPlanBtn = document.createElement("button");
+    openPlanBtn.type = "button";
+    openPlanBtn.className = "ghost plan-menu-icon-btn";
+    openPlanBtn.title = "打开计划";
+    openPlanBtn.setAttribute("aria-label", "打开计划");
+    openPlanBtn.innerHTML = `<span class="codicon codicon-go-to-file" aria-hidden="true"></span>`;
+    openPlanBtn.addEventListener("click", (event) => {
+      event.stopPropagation();
+      post({ type: "openPlan", path: entry.uri });
+      closePlanMenu();
+    });
+
+    const openSessionBtn = document.createElement("button");
+    openSessionBtn.type = "button";
+    openSessionBtn.className = "ghost plan-menu-icon-btn";
+    openSessionBtn.title = entry.sessionId ? "打开会话" : "尚未关联会话";
+    openSessionBtn.setAttribute("aria-label", "打开会话");
+    openSessionBtn.innerHTML = `<span class="codicon codicon-comment-discussion" aria-hidden="true"></span>`;
+    openSessionBtn.disabled = !entry.sessionId;
+    openSessionBtn.addEventListener("click", (event) => {
+      event.stopPropagation();
+      if (!entry.sessionId) {
+        return;
+      }
+      post({ type: "openPlanSession", path: entry.uri });
+      closePlanMenu();
+    });
+
+    actions.append(openPlanBtn, openSessionBtn);
+    row.append(text, actions);
+    planMenuList.appendChild(row);
+  }
+}
+
 function updateSessionLayout(): void {
   const idle = showIdleHome();
+  const idleChat = idle;
   composerFooter.classList.toggle("hidden", idle);
-  sessionTopbar.classList.toggle("hidden", idle);
-  sessionHome.classList.toggle("hidden", !idle);
-  sessionHome.setAttribute("aria-hidden", idle ? "false" : "true");
+  sessionTopbar.classList.toggle("hidden", false);
+  sessionHome.classList.toggle("hidden", !idleChat);
+  sessionHome.setAttribute("aria-hidden", idleChat ? "false" : "true");
   transcript.classList.toggle("hidden", idle);
-  if (idle) {
+  if (idleChat) {
     renderSessionHome();
   }
+  if (isPlanMenuOpen()) {
+    renderPlanMenu();
+  }
+}
+
+function schedulePlanSearch(): void {
+  if (planSearchDebounce) {
+    clearTimeout(planSearchDebounce);
+  }
+  planSearchDebounce = setTimeout(() => {
+    const query = planSearchInput.value;
+    if (!query.trim()) {
+      planSearchResults = undefined;
+      if (isPlanMenuOpen()) {
+        renderPlanMenu();
+      }
+      return;
+    }
+    const requestId = ++planSearchRequestId;
+    post({ type: "searchPlans", query, requestId });
+  }, 200);
 }
 
 function isEditWithDiffs(item: Extract<ChatItem, { kind: "tool" }>): boolean {
@@ -698,6 +815,26 @@ function renderFileEditCard(
 
 /* ------------------------------- rendering ------------------------------- */
 
+function startModeSwitchCountdown(element: HTMLElement, itemId: string, expiresAt: number): void {
+  const existing = modeSwitchTimers.get(itemId);
+  if (existing) {
+    clearInterval(existing);
+  }
+  const label = element.querySelector<HTMLElement>(".mode-switch-countdown");
+  const tick = (): void => {
+    const seconds = Math.max(0, Math.ceil((expiresAt - Date.now()) / 1000));
+    if (label) {
+      label.textContent = seconds > 0 ? `${seconds}s` : "0s";
+    }
+    if (seconds <= 0) {
+      clearInterval(modeSwitchTimers.get(itemId));
+      modeSwitchTimers.delete(itemId);
+    }
+  };
+  tick();
+  modeSwitchTimers.set(itemId, setInterval(tick, 250));
+}
+
 function renderItem(item: ChatItem): HTMLElement {
   const element = document.createElement("div");
   element.className = `item item-${item.kind}`;
@@ -772,15 +909,19 @@ function renderItem(item: ChatItem): HTMLElement {
       break;
     }
     case "plan": {
+      const openPlanBtn = item.planUri
+        ? `<button type="button" class="ghost open-plan-uri plan-card-open" data-plan-uri="${escapeHtml(item.planUri)}" title="打开计划" aria-label="打开计划"><span class="codicon codicon-go-to-file" aria-hidden="true"></span></button>`
+        : "";
       element.innerHTML = `
         <div class="plan">
-          <div class="plan-title">Plan</div>
+          <div class="plan-header">
+            <div class="plan-title">Plan</div>
+            ${openPlanBtn}
+          </div>
           <ul>${item.entries
             .map(
               (entry) =>
-                `<li class="${entry.status}"><span class="plan-mark">${
-                  entry.status === "completed" ? "✔" : entry.status === "in_progress" ? "◐" : "○"
-                }</span>${escapeHtml(entry.content)}</li>`,
+                `<li class="${entry.status}">${planTodoStatusIconHtml(entry.status as import("../plans/planFileFormat.ts").PlanTodoStatus)}${escapeHtml(entry.content)}</li>`,
             )
             .join("")}</ul>
         </div>`;
@@ -791,6 +932,7 @@ function renderItem(item: ChatItem): HTMLElement {
       break;
     }
     case "permission": {
+      element.classList.add("item-permission");
       element.innerHTML = `
         <div class="permission">
           <div class="permission-title">${escapeHtml(item.title)}</div>
@@ -809,6 +951,37 @@ function renderItem(item: ChatItem): HTMLElement {
                     .join("")
             }
           </div>
+        </div>`;
+      break;
+    }
+    case "mode_switch": {
+      element.classList.add("item-permission", "item-mode-switch");
+      const allow = item.options.find((option) => option.kind === "allow_once") ?? item.options[0];
+      const reject = item.options.find((option) => option.kind === "reject_once" || option.kind.includes("reject"));
+      element.innerHTML = `
+        <div class="mode-switch">
+          <div class="mode-switch-title"><span class="codicon codicon-sync"></span> Switch Mode: ${escapeHtml(item.targetModeLabel)}</div>
+          ${item.explanation ? `<p class="mode-switch-detail">${escapeHtml(item.explanation)}</p>` : ""}
+          ${
+            item.resolved
+              ? `<span class="resolved">${escapeHtml(item.resolved.label)}</span>`
+              : `<div class="mode-switch-actions">
+                  <span class="mode-switch-countdown" data-expires="${item.expiresAt}">15s</span>
+                  ${allow ? `<button class="perm-btn allow_once" data-option="${escapeHtml(allow.optionId)}">立即切换</button>` : ""}
+                  ${reject ? `<button class="perm-btn reject_once" data-option="${escapeHtml(reject.optionId)}">取消</button>` : ""}
+                </div>`
+          }
+        </div>`;
+      if (!item.resolved) {
+        startModeSwitchCountdown(element, item.id, item.expiresAt);
+      }
+      break;
+    }
+    case "plan_link": {
+      element.innerHTML = `
+        <div class="plan-link-card">
+          <button type="button" class="ghost open-plan-uri plan-link-open" data-plan-uri="${escapeHtml(item.planUri)}" title="打开计划" aria-label="打开计划"><span class="codicon codicon-go-to-file" aria-hidden="true"></span></button>
+          <span class="plan-link-title">${escapeHtml(item.title)}</span>
         </div>`;
       break;
     }
@@ -1971,6 +2144,23 @@ function pickMention(file: FileSearchEntry): void {
 }
 
 input.addEventListener("keydown", (event) => {
+  if (isComposerUndoKey(event)) {
+    event.preventDefault();
+    event.stopPropagation();
+    if (applyComposerHistory(input, "undo")) {
+      composerChanged();
+    }
+    return;
+  }
+  if (isComposerRedoKey(event)) {
+    event.preventDefault();
+    event.stopPropagation();
+    if (applyComposerHistory(input, "redo")) {
+      composerChanged();
+    }
+    return;
+  }
+
   const mentionOpen = !mentionMenu.classList.contains("hidden");
   const commandOpen = !commandMenu.classList.contains("hidden");
   const arrowKey = event.key === "ArrowDown" || event.key === "ArrowUp";
@@ -2124,9 +2314,30 @@ fastButton.addEventListener("click", () => post({ type: "setFast", enabled: sess
 
 $("#sessionsButton").addEventListener("click", () => {
   post({ type: "listSessions" });
+  closePlanMenu();
   sessionMenu.classList.toggle("hidden");
 });
 $("#newButton").addEventListener("click", () => post({ type: "newSession" }));
+plansButton.addEventListener("click", (event) => {
+  event.stopPropagation();
+  const opening = planMenu.classList.contains("hidden");
+  sessionMenu.classList.add("hidden");
+  if (opening) {
+    planSearchResults = undefined;
+    planSearchInput.value = "";
+    post({ type: "refreshPlanCatalog" });
+    planMenu.classList.remove("hidden");
+    plansButton.classList.add("active");
+    requestAnimationFrame(() => planSearchInput.focus());
+    renderPlanMenu();
+  } else {
+    closePlanMenu();
+  }
+});
+planMenu.addEventListener("click", (event) => {
+  event.stopPropagation();
+});
+planSearchInput.addEventListener("input", () => schedulePlanSearch());
 sessionHomeSettings.addEventListener("click", () => post({ type: "openSettings" }));
 $("#settingsButton").addEventListener("click", () => post({ type: "openSettings" }));
 
@@ -2141,6 +2352,9 @@ sessionTabsElement.addEventListener("scroll", () => updateSessionTabsScrollButto
 document.addEventListener("click", (event) => {
   if (!sessionMenu.contains(event.target as Node) && !$("#sessionsButton").contains(event.target as Node)) {
     sessionMenu.classList.add("hidden");
+  }
+  if (!planMenu.contains(event.target as Node) && !plansButton.contains(event.target as Node)) {
+    closePlanMenu();
   }
   if (
     !modeMenu.contains(event.target as Node) &&
@@ -2185,6 +2399,11 @@ transcript.addEventListener("click", (event) => {
       path: fileButton.dataset.path,
       ...(fileButton.dataset.line ? { line: Number(fileButton.dataset.line) } : {}),
     });
+    return;
+  }
+  const planOpen = target.closest<HTMLElement>(".open-plan-uri[data-plan-uri]");
+  if (planOpen?.dataset.planUri) {
+    post({ type: "openPlanLink", planUri: planOpen.dataset.planUri });
     return;
   }
   const permButton = target.closest<HTMLElement>(".perm-btn[data-option]");
@@ -2257,12 +2476,33 @@ function handleHostMessage(message: HostMessage): void {
       renderSessions(state.sessions);
       hostConnecting = state.connecting;
       hostSessionLoading = state.sessionLoading;
+      if (state.planCatalog) {
+        planCatalog = state.planCatalog;
+      }
+      updateSessionLayout();
       if (state.error) {
         refreshSessionLoaderOverlay(true);
         showError(state.error);
       } else {
         hideBanner();
         refreshSessionLoaderOverlay(false);
+      }
+      break;
+    }
+    case "planCatalog":
+      planCatalog = message.catalog;
+      if (isPlanMenuOpen()) {
+        renderPlanMenu();
+      }
+      break;
+    case "planSearchResults": {
+      const payload = message.payload;
+      if (payload.requestId !== planSearchRequestId) {
+        break;
+      }
+      planSearchResults = payload.results;
+      if (isPlanMenuOpen()) {
+        renderPlanMenu();
       }
       break;
     }

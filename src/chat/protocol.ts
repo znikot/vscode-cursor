@@ -69,6 +69,25 @@ export interface TranscriptUiMeta {
   hasOlder: boolean;
 }
 
+export interface PlanCatalogEntryView {
+  uri: string;
+  name: string;
+  mtimeMs: number;
+  scope: string;
+  sessionId?: string;
+}
+
+export interface PlanCatalogPayload {
+  /** Up to 10 most recently modified plans (workspace + home). */
+  recent: PlanCatalogEntryView[];
+}
+
+export interface PlanSearchPayload {
+  requestId: number;
+  query: string;
+  results: PlanCatalogEntryView[];
+}
+
 export interface ViewState {
   session: SessionSummary;
   items: ChatItem[];
@@ -84,6 +103,7 @@ export interface ViewState {
   sessionLoading?: string;
   error?: string;
   compactChat: boolean;
+  planCatalog?: PlanCatalogPayload;
 }
 
 export type HostMessage =
@@ -102,6 +122,8 @@ export type HostMessage =
   | { type: "notice"; level: "info" | "warn" | "error"; text: string }
   | { type: "error"; text: string }
   | { type: "cleared" }
+  | { type: "planCatalog"; catalog: PlanCatalogPayload }
+  | { type: "planSearchResults"; payload: PlanSearchPayload }
   | { type: "insertText"; text: string }
   | { type: "replaceInputRange"; start: number; end: number; text: string }
   | { type: "inlineMentionAdded"; chip: ContextChip }
@@ -150,5 +172,11 @@ export type WebviewMessage =
   | { type: "openSettings" }
   | { type: "showLog" }
   | { type: "loadOlderTranscript" }
+  | { type: "refreshPlanCatalog" }
+  | { type: "newPlan" }
+  | { type: "openPlan"; path: string }
+  | { type: "openPlanSession"; path: string }
+  | { type: "openPlanLink"; planUri: string }
+  | { type: "searchPlans"; query: string; requestId: number }
   /** The webview caught a script error; surfaced in the agent log. */
   | { type: "webviewError"; message: string; detail?: string };

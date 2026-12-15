@@ -12,7 +12,10 @@ globals.HTMLElement = dom.window.HTMLElement;
 
 const {
   COMPOSER_TOKEN_CLASS,
+  applyComposerHistory,
   insertMentionToken,
+  isComposerRedoKey,
+  isComposerUndoKey,
   placeCaretAfter,
 } = await import("../src/webview/composerEditor.ts");
 
@@ -26,6 +29,27 @@ test("placeCaretAfter keeps the caret inside a text node for IME", () => {
   const selection = dom.window.getSelection()!;
   assert.equal(selection.anchorNode, spacer);
   assert.equal(selection.anchorOffset, spacer.length);
+});
+
+test("isComposerUndoKey and isComposerRedoKey", () => {
+  assert.equal(isComposerUndoKey({ key: "z", metaKey: true, ctrlKey: false, shiftKey: false, altKey: false }), true);
+  assert.equal(isComposerUndoKey({ key: "z", metaKey: false, ctrlKey: true, shiftKey: true, altKey: false }), false);
+  assert.equal(isComposerRedoKey({ key: "z", metaKey: true, ctrlKey: false, shiftKey: true, altKey: false }), true);
+  assert.equal(isComposerRedoKey({ key: "y", metaKey: false, ctrlKey: true, shiftKey: false, altKey: false }), true);
+});
+
+test("applyComposerHistory delegates to execCommand undo", () => {
+  let undoCalled = false;
+  dom.window.document.execCommand = ((command: string) => {
+    if (command === "undo") {
+      undoCalled = true;
+      return true;
+    }
+    return false;
+  }) as typeof dom.window.document.execCommand;
+  root.textContent = "hello";
+  assert.equal(applyComposerHistory(root as HTMLElement, "undo"), true);
+  assert.equal(undoCalled, true);
 });
 
 test("insertMentionToken leaves the caret inside the trailing spacer text node", () => {

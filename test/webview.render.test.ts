@@ -27,9 +27,19 @@ const html = `<!DOCTYPE html><html><body>
           <span id="usagePct" class="usage-pct"></span>
           <div id="usageTip" class="usage-tip hidden"></div>
         </div>
+        <button id="plansButton" type="button"></button>
         <button id="sessionsButton"></button><button id="newButton"></button><button id="settingsButton"></button>
       </div>
       <div id="sessionMenu" class="menu hidden"></div>
+      <div id="planMenu" class="menu plan-menu hidden" role="dialog">
+        <div class="plan-menu-search-wrap">
+          <input type="search" id="planSearch" class="plan-menu-search" />
+        </div>
+        <div class="plan-menu-body">
+          <p id="planMenuHint" class="menu-empty hidden"></p>
+          <div id="planMenuList"></div>
+        </div>
+      </div>
     </header>
     <div id="banner" class="banner hidden"></div>
     <div class="transcript-wrap">
@@ -861,7 +871,7 @@ test("idle home hides the composer and shows usage with recent sessions", async 
   await tick();
 
   assert.ok(document.querySelector("footer.composer")!.classList.contains("hidden"), "composer hidden without tabs");
-  assert.ok(document.querySelector("#sessionTopbar")!.classList.contains("hidden"), "top bar hidden on idle home");
+  assert.ok(!document.querySelector("#sessionTopbar")!.classList.contains("hidden"), "top bar visible on idle home (plans nav)");
   const home = document.querySelector<HTMLElement>("#sessionHome")!;
   assert.ok(!home.classList.contains("hidden"), "idle home visible");
   const usageText = document.querySelector("#sessionHomeUsageBody")!.textContent ?? "";

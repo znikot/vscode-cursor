@@ -2,7 +2,7 @@
   "name": "cursor-agent",
   "displayName": "Cursor Agent",
   "description": "Cursor's coding agent inside VS Code: a native side-panel chat powered by the official cursor-agent CLI over the Agent Client Protocol (ACP).",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "publisher": "znikot",
   "license": "MIT",
   "repository": {
@@ -127,6 +127,48 @@
         "command": "cursorAgent.clearPermissionGrants",
         "title": "Clear Saved Permission Choices",
         "category": "Cursor Agent"
+      },
+      {
+        "command": "cursorAgent.buildPlan",
+        "title": "Build Plan",
+        "category": "Cursor Agent",
+        "icon": {
+          "light": "media/plan-light.svg",
+          "dark": "media/plan-dark.svg"
+        }
+      },
+      {
+        "command": "cursorAgent.newPlan",
+        "title": "New Plan",
+        "category": "Cursor Agent",
+        "icon": {
+          "light": "media/plan-light.svg",
+          "dark": "media/plan-dark.svg"
+        }
+      }
+    ],
+    "workbench": {
+      "editorAssociations": [
+        {
+          "viewType": "cursorAgent.planEditor",
+          "filenamePattern": "*.plan.md"
+        }
+      ]
+    },
+    "customEditors": [
+      {
+        "viewType": "cursorAgent.planEditor",
+        "displayName": "Cursor Plan",
+        "priority": "default",
+        "selector": [
+          {
+            "filenamePattern": "*.plan.md"
+          }
+        ],
+        "icon": {
+          "light": "media/plan-light.svg",
+          "dark": "media/plan-dark.svg"
+        }
       }
     ],
     "menus": {
@@ -314,6 +356,21 @@
           "type": "boolean",
           "default": false,
           "markdownDescription": "Pass `--force` to the TUI terminal command. Does not affect the chat panel."
+        },
+        "cursorAgent.autoOpenPlan": {
+          "type": "boolean",
+          "default": false,
+          "description": "自动打开计划",
+          "markdownDescription": "When the agent **writes** a new `*.plan.md` file in Plan mode, open it in the Cursor Plan editor. Does not open on read-only tool references."
+        },
+        "cursorAgent.autoApproveModeSwitch": {
+          "type": "string",
+          "enum": [
+            "never",
+            "always"
+          ],
+          "default": "never",
+          "markdownDescription": "Automatically approve agent **Switch Mode** requests without showing the countdown card."
         }
       }
     }
@@ -329,7 +386,8 @@
   "dependencies": {
     "dompurify": "^3.5.1",
     "highlight.js": "^11.12.0",
-    "marked": "^18.4.0"
+    "marked": "^18.4.0",
+    "mermaid": "^11.12.0"
   },
   "devDependencies": {
     "@types/jsdom": "^30.0.0",

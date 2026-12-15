@@ -52,11 +52,29 @@ export function renderChatHtml(webview: vscode.Webview, extensionUri: vscode.Uri
           <span id="usagePct" class="usage-pct" aria-hidden="true"></span>
           <div id="usageTip" class="usage-tip hidden" role="tooltip"></div>
         </div>
+        <button class="ghost" id="plansButton" title="Plans" aria-label="Plans"><span class="codicon codicon-checklist" aria-hidden="true"></span></button>
         <button class="ghost" id="sessionsButton" title="Session history" aria-label="Session history"><span class="codicon codicon-history"></span></button>
         <button class="ghost" id="newButton" title="New session" aria-label="New session"><span class="codicon codicon-add"></span></button>
         <button class="ghost" id="settingsButton" title="Settings" aria-label="Settings"><span class="codicon codicon-gear"></span></button>
       </div>
       <div id="sessionMenu" class="menu hidden"></div>
+      <div id="planMenu" class="menu plan-menu hidden" role="dialog" aria-label="计划">
+        <div class="plan-menu-search-wrap">
+          <span class="codicon codicon-search plan-menu-search-icon" aria-hidden="true"></span>
+          <input
+            type="search"
+            id="planSearch"
+            class="plan-menu-search"
+            placeholder="搜索计划（文件名与正文）"
+            aria-label="搜索计划"
+            autocomplete="off"
+          />
+        </div>
+        <div class="plan-menu-body" tabindex="0">
+          <p id="planMenuHint" class="menu-empty hidden"></p>
+          <div id="planMenuList"></div>
+        </div>
+      </div>
     </header>
     <div id="banner" class="banner hidden"></div>
     <div class="transcript-wrap">

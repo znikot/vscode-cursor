@@ -12,6 +12,8 @@ export interface ResolvedConfig {
   autoConnect: boolean;
   restoreLastSession: boolean;
   autoApprove: "never" | "readOnly" | "always";
+  autoApproveModeSwitch: "never" | "always";
+  autoOpenPlan: boolean;
   trustWorkspace: boolean;
   maxContextChars: number;
   env: Record<string, string>;
@@ -34,6 +36,8 @@ export function getConfig(): ResolvedConfig {
     autoConnect: config.get<boolean>("autoConnect", true),
     restoreLastSession: config.get<boolean>("restoreLastSession", false),
     autoApprove: config.get<ResolvedConfig["autoApprove"]>("autoApprove", "never"),
+    autoApproveModeSwitch: config.get<ResolvedConfig["autoApproveModeSwitch"]>("autoApproveModeSwitch", "never"),
+    autoOpenPlan: config.get<boolean>("autoOpenPlan", false),
     trustWorkspace: config.get<boolean>("trustWorkspace", false),
     maxContextChars: Math.max(2000, config.get<number>("maxContextChars", 60_000)),
     env: Object.fromEntries(

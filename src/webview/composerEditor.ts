@@ -271,9 +271,54 @@ export function clearComposer(root: HTMLElement): void {
   syncComposerEmptyState(root);
 }
 
+export function isComposerUndoKey(
+  event: Pick<KeyboardEvent, "key" | "metaKey" | "ctrlKey" | "shiftKey" | "altKey">,
+): boolean {
+  if (event.altKey || !(event.metaKey || event.ctrlKey) || event.shiftKey) {
+    return false;
+  }
+  return event.key === "z" || event.key === "Z";
+}
+
+export function isComposerRedoKey(
+  event: Pick<KeyboardEvent, "key" | "metaKey" | "ctrlKey" | "shiftKey" | "altKey">,
+): boolean {
+  if (event.altKey || !(event.metaKey || event.ctrlKey)) {
+    return false;
+  }
+  const key = event.key.toLowerCase();
+  return (key === "z" && event.shiftKey) || (key === "y" && event.ctrlKey && !event.metaKey);
+}
+
+/** Webviews: stop VS Code from eating undo; use the browser undo stack on the composer. */
+export function applyComposerHistory(root: HTMLElement, direction: "undo" | "redo"): boolean {
+  root.focus();
+  const command = direction === "undo" ? "undo" : "redo";
+  let ok = false;
+  try {
+    ok = document.execCommand(command, false);
+  } catch {
+    ok = false;
+  }
+  if (ok) {
+    syncComposerEmptyState(root);
+  }
+  return ok;
+}
+
 export function insertPlainText(root: HTMLElement, text: string): void {
   root.focus();
   const selection = window.getSelection();
+  if (selection && selection.rangeCount > 0 && typeof document.execCommand === "function") {
+    try {
+      if (document.execCommand("insertText", false, text)) {
+        syncComposerEmptyState(root);
+        return;
+      }
+    } catch {
+      // fall through
+    }
+  }
   if (!selection || selection.rangeCount === 0) {
     root.appendChild(document.createTextNode(text));
     syncComposerEmptyState(root);

@@ -6,6 +6,9 @@ import { ChatController } from "./chat/controller.ts";
 import { getConfig, workspaceCwd } from "./config.ts";
 import { ChatPanelManager, ChatViewProvider } from "./views/chatViews.ts";
 import { AgentTerminalManager, registerTerminalProfile } from "./terminalSession.ts";
+import { registerPlanEditor } from "./plans/planEditorProvider.ts";
+import { executeBuildPlan } from "./plans/buildPlan.ts";
+import { isCursorPlanUri } from "./plans/planFileFormat.ts";
 
 const execFileAsync = promisify(execFile);
 
@@ -23,6 +26,8 @@ export function activate(context: vscode.ExtensionContext): void {
   chatView = new ChatViewProvider(controller, context.extensionUri);
   panelManager = new ChatPanelManager(controller, context.extensionUri);
   terminals = new AgentTerminalManager(log);
+
+  registerPlanEditor(context, () => controller);
 
   context.subscriptions.push(
     controller,
@@ -50,6 +55,15 @@ export function activate(context: vscode.ExtensionContext): void {
       vscode.commands.executeCommand("workbench.action.openSettings", "@ext:znikot.cursor-agent"),
     ),
     vscode.commands.registerCommand("cursorAgent.clearPermissionGrants", () => controller.clearPermissionGrants()),
+    vscode.commands.registerCommand("cursorAgent.buildPlan", async () => {
+      const uri = vscode.window.activeTextEditor?.document.uri;
+      if (!uri || !isCursorPlanUri(uri.fsPath)) {
+        void vscode.window.showInformationMessage("Cursor Agent: open a .plan.md file first.");
+        return;
+      }
+      await executeBuildPlan(controller, uri);
+    }),
+    vscode.commands.registerCommand("cursorAgent.newPlan", () => controller.startNewPlan()),
     vscode.workspace.onDidChangeConfiguration((event) => {
       for (const key of ["executable", "acpArgs", "env", "trustWorkspace"]) {
         if (event.affectsConfiguration(`cursorAgent.${key}`)) {

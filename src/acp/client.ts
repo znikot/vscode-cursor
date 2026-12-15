@@ -55,6 +55,7 @@ export class AcpClient {
   private readonly connection: JsonRpcConnection;
   private readonly terminals = new TerminalManager();
   private readonly updateListeners: ((envelope: SessionUpdateEnvelope) => void)[] = [];
+  private readonly cursorUpdateTodosListeners: ((params: unknown) => void)[] = [];
   private readonly recentOutput: string[] = [];
   private readonly exitListeners: (() => void)[] = [];
   private permissionHandler: PermissionHandler | undefined;
@@ -139,9 +140,15 @@ export class AcpClient {
         for (const listener of this.updateListeners) {
           listener(envelope);
         }
-      } else {
-        this.options.log("debug", `unhandled agent notification: ${method}`);
+        return;
       }
+      if (method === "cursor/update_todos") {
+        for (const listener of this.cursorUpdateTodosListeners) {
+          listener(params);
+        }
+        return;
+      }
+      this.options.log("debug", `unhandled agent notification: ${method}`);
     });
 
     this.connection.onExit(() => {
@@ -167,6 +174,10 @@ export class AcpClient {
 
   onSessionUpdate(listener: (envelope: SessionUpdateEnvelope) => void): void {
     this.updateListeners.push(listener);
+  }
+
+  onCursorUpdateTodos(listener: (params: unknown) => void): void {
+    this.cursorUpdateTodosListeners.push(listener);
   }
 
   onExit(listener: () => void): void {
