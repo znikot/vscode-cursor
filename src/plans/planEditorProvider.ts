@@ -97,6 +97,7 @@ export class PlanEditorProvider implements vscode.CustomTextEditorProvider {
   private html(webview: vscode.Webview): string {
     const scriptUri = webview.asWebviewUri(vscode.Uri.joinPath(this.extensionUri, "dist", "planEditor.js"));
     const styleUri = webview.asWebviewUri(vscode.Uri.joinPath(this.extensionUri, "dist", "planEditor.css"));
+    const katexStyleUri = webview.asWebviewUri(vscode.Uri.joinPath(this.extensionUri, "dist", "katex.min.css"));
     const fontUri = webview.asWebviewUri(vscode.Uri.joinPath(this.extensionUri, "dist", "codicon.ttf"));
     const themeKind = vscode.window.activeColorTheme.kind;
     const bodyClass =
@@ -112,6 +113,7 @@ export class PlanEditorProvider implements vscode.CustomTextEditorProvider {
 <head>
   <meta charset="UTF-8" />
   <meta http-equiv="Content-Security-Policy" content="${csp}" />
+  <link rel="stylesheet" href="${katexStyleUri}" />
   <link rel="stylesheet" href="${styleUri}" />
   <style>@font-face{font-family:codicon;font-display:block;src:url("${fontUri}") format("truetype");}</style>
   <title>Cursor Plan</title>

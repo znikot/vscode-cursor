@@ -125,6 +125,9 @@ function syncLayout(state: MermaidZoomState): void {
 
   state.label.textContent = `${Math.round(state.scale * 100)}%`;
   updateViewportOverflow(state);
+  if (!needsScroll(state)) {
+    centerScrollInViewport(state);
+  }
 }
 
 function needsScroll(state: MermaidZoomState): boolean {
@@ -136,14 +139,15 @@ function needsScroll(state: MermaidZoomState): boolean {
   return state.scale > state.fittedScale + 0.005;
 }
 
+function centerScrollInViewport(state: MermaidZoomState): void {
+  const vp = state.viewport;
+  vp.scrollLeft = Math.max(0, (vp.scrollWidth - vp.clientWidth) / 2);
+  vp.scrollTop = Math.max(0, (vp.scrollHeight - vp.clientHeight) / 2);
+}
+
 function updateViewportOverflow(state: MermaidZoomState): void {
   const scrollable = needsScroll(state);
   state.viewport.classList.toggle("mermaid-scrollable", scrollable);
-  state.viewport.classList.toggle("mermaid-viewport-fit", !scrollable);
-  if (!scrollable) {
-    state.viewport.scrollLeft = 0;
-    state.viewport.scrollTop = 0;
-  }
 }
 
 function clampScroll(viewport: HTMLElement): void {
@@ -153,16 +157,14 @@ function clampScroll(viewport: HTMLElement): void {
   viewport.scrollTop = Math.min(maxTop, Math.max(0, viewport.scrollTop));
 }
 
+/** Zoom in/out while keeping the diagram centered in the viewport (alignment does not jump to the left). */
 function zoomPreservingCenter(state: MermaidZoomState, nextScale: number): void {
-  const viewport = state.viewport;
-  const cx = viewport.scrollLeft + viewport.clientWidth / 2;
-  const cy = viewport.scrollTop + viewport.clientHeight / 2;
-  const ratio = nextScale / state.scale;
   state.scale = clampScale(nextScale);
   syncLayout(state);
-  viewport.scrollLeft = cx * ratio - viewport.clientWidth / 2;
-  viewport.scrollTop = cy * ratio - viewport.clientHeight / 2;
-  clampScroll(viewport);
+  requestAnimationFrame(() => {
+    centerScrollInViewport(state);
+    clampScroll(state.viewport);
+  });
 }
 
 function fitToViewport(state: MermaidZoomState): void {
@@ -173,8 +175,7 @@ function fitToViewport(state: MermaidZoomState): void {
   state.fittedScale = scale;
   syncLayout(state);
   requestAnimationFrame(() => {
-    state.viewport.scrollLeft = 0;
-    state.viewport.scrollTop = 0;
+    centerScrollInViewport(state);
     updateViewportOverflow(state);
     clampScroll(state.viewport);
   });

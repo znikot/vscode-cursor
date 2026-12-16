@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.2
+
+- **Plan**：`*.plan.md` 自定义编辑器（待办、正文预览、构建）；聊天内计划目录与 New/Build Plan；ACP 待办与 frontmatter 同步。
+- **计划 Markdown**：KaTeX 公式；GFM 任务列表；围栏代码高亮；Mermaid 缩放/平移/全屏（主题对齐 VS Code）。
+- **聊天**：无会话时空闲首页；忙碌标签加载动画；流式时尊重手动滚动；多标签切换更稳。
+- **其它**：长流式 Markdown 节流；`@` 检索优先已打开标签；`autoOpenPlan`、`autoApproveModeSwitch` 配置项。
+
 ## 0.1.1
 
 - **`@` file mentions**: chosen files become inline chips mixed with your message in a contenteditable composer (not the attach bar); one remove control; prompts no longer duplicate `@path` text for the same file.

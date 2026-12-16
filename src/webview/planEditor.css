@@ -275,9 +275,7 @@ button.ghost {
 }
 
 .mermaid-viewport {
-  display: flex;
-  align-items: center;
-  justify-content: center;
+  display: block;
   overflow: hidden;
   max-height: min(520px, 70vh);
   min-height: min(360px, 55vh);
@@ -285,15 +283,7 @@ button.ghost {
   overscroll-behavior: auto;
 }
 
-.mermaid-viewport.mermaid-viewport-fit {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  overflow: hidden;
-}
-
 .mermaid-viewport.mermaid-scrollable {
-  display: block;
   overflow: auto;
 }
 
@@ -370,22 +360,12 @@ button.ghost {
 .mermaid-fs-stage {
   flex: 1;
   min-height: 0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
+  display: block;
   overflow: hidden;
   padding: 16px;
 }
 
-.mermaid-fs-stage.mermaid-viewport-fit {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  overflow: hidden;
-}
-
 .mermaid-fs-stage.mermaid-scrollable {
-  display: block;
   overflow: auto;
 }
 
@@ -436,6 +416,9 @@ button.ghost {
 .md {
   line-height: 1.55;
   font-size: var(--vscode-font-size);
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
 }
 
 .md > :first-child {
@@ -456,12 +439,92 @@ button.ghost {
   border-radius: 4px;
   background: var(--vscode-textCodeBlock-background);
   border: 1px solid var(--vscode-panel-border);
+  font-family: var(--vscode-editor-font-family);
+  font-size: var(--vscode-editor-font-size);
+}
+
+.md pre code {
+  background: none;
+  padding: 0;
+}
+
+.md code {
+  font-family: var(--vscode-editor-font-family);
+  font-size: 0.95em;
 }
 
 .md :not(pre) > code {
   padding: 0 4px;
   border-radius: 3px;
   background: var(--vscode-textCodeBlock-background);
+}
+
+.md h1,
+.md h2,
+.md h3,
+.md h4,
+.md h5,
+.md h6 {
+  margin: 1.1em 0 0.5em;
+  font-weight: 600;
+  line-height: 1.3;
+}
+
+.md h1 {
+  font-size: 1.5em;
+}
+
+.md h2 {
+  font-size: 1.3em;
+  padding-bottom: 0.25em;
+  border-bottom: 1px solid var(--vscode-panel-border);
+}
+
+.md h3 {
+  font-size: 1.15em;
+}
+
+.md blockquote {
+  margin: 0.6em 0;
+  padding: 0 0 0 12px;
+  border-left: 3px solid var(--vscode-textBlockQuote-border, var(--vscode-panel-border));
+  color: var(--vscode-textBlockQuote-foreground, var(--vscode-descriptionForeground));
+}
+
+.md hr {
+  border: none;
+  border-top: 1px solid var(--vscode-panel-border);
+  margin: 1.2em 0;
+}
+
+.md img {
+  max-width: 100%;
+  height: auto;
+}
+
+.md del {
+  color: var(--vscode-descriptionForeground);
+}
+
+.md ul.contains-task-list {
+  list-style: none;
+  padding-left: 1.2em;
+}
+
+.md li.task-list-item {
+  list-style: none;
+}
+
+.md li.task-list-item input[type="checkbox"] {
+  margin: 0 0.45em 0 -1.25em;
+  vertical-align: middle;
+  pointer-events: none;
+}
+
+.md .katex-display {
+  margin: 0.75em 0;
+  overflow-x: auto;
+  overflow-y: hidden;
 }
 
 .md ul,
