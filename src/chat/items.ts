@@ -189,6 +189,23 @@ export function stringifyInput(value: unknown): string | undefined {
   }
 }
 
+function isByteArray(value: unknown[]): value is number[] {
+  return value.length > 0 && value.every((entry) => typeof entry === "number" && Number.isInteger(entry) && entry >= 0 && entry <= 255);
+}
+
+function decodeByteArray(bytes: number[]): string {
+  try {
+    return new TextDecoder("utf-8", { fatal: false }).decode(Uint8Array.from(bytes));
+  } catch {
+    return bytes.map((byte) => String.fromCharCode(byte)).join("");
+  }
+}
+
+function appendStderr(text: string, record: Record<string, unknown>): string {
+  const stderr = typeof record.stderr === "string" && record.stderr.length > 0 ? record.stderr : "";
+  return stderr ? `${text}\n${stderr}` : text;
+}
+
 /** Turn a tool's raw output into displayable text (stdout, file content, …). */
 export function formatToolOutput(value: unknown): string | undefined {
   if (value === undefined || value === null) {
@@ -198,6 +215,9 @@ export function formatToolOutput(value: unknown): string | undefined {
     return truncate(value);
   }
   if (Array.isArray(value)) {
+    if (isByteArray(value)) {
+      return truncate(decodeByteArray(value));
+    }
     const parts = value
       .map((entry) => (typeof entry === "string" ? entry : formatToolOutput(entry)))
       .filter((entry): entry is string => Boolean(entry));
@@ -208,8 +228,10 @@ export function formatToolOutput(value: unknown): string | undefined {
     for (const key of ["content", "stdout", "text", "output", "message"]) {
       const candidate = record[key];
       if (typeof candidate === "string" && candidate.length > 0) {
-        const stderr = typeof record.stderr === "string" ? record.stderr : "";
-        return truncate(stderr ? `${candidate}\n${stderr}` : candidate);
+        return truncate(appendStderr(candidate, record));
+      }
+      if (Array.isArray(candidate) && isByteArray(candidate)) {
+        return truncate(appendStderr(decodeByteArray(candidate), record));
       }
     }
     return stringifyInput(value);

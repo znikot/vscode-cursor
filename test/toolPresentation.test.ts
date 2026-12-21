@@ -2,7 +2,9 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   collapsibleToolOpen,
+  executeToolCommandLine,
   formatToolInputForDisplay,
+  showToolInputSection,
   showToolOutputSection,
   toolSummaryHint,
 } from "../src/webview/toolPresentation.ts";
@@ -32,6 +34,37 @@ test("toolSummaryHint surfaces shell command and grep match counts", () => {
       locations: [{ path: "/a.ts" }, { path: "/b.ts" }],
     }),
     "2 matches",
+  );
+});
+
+test("executeToolCommandLine reads JSON input or Execute title", () => {
+  assert.equal(
+    executeToolCommandLine({
+      toolKind: "execute",
+      title: "Execute `git status`",
+      input: JSON.stringify({ command: "npm test" }),
+    }),
+    "npm test",
+  );
+  assert.equal(
+    executeToolCommandLine({
+      toolKind: "execute",
+      title: "Execute `npm run compile`",
+      input: undefined,
+    }),
+    "npm run compile",
+  );
+});
+
+test("execute tools hide duplicate input when command is known", () => {
+  assert.equal(
+    showToolInputSection({
+      toolKind: "execute",
+      title: "Execute `npm test`",
+      input: JSON.stringify({ command: "npm test" }),
+      locations: [],
+    }),
+    false,
   );
 });
 

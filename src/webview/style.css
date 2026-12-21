@@ -1209,6 +1209,23 @@ details.tool[open] > summary::before {
   font-family: var(--vscode-editor-font-family);
 }
 
+.tool-command-line {
+  font-family: var(--vscode-editor-font-family);
+  font-size: 11px;
+  color: var(--vscode-foreground);
+}
+
+details.tool-execute > summary .tool-summary-row {
+  align-items: flex-start;
+}
+
+.tool-terminal-output {
+  max-height: 320px;
+  border: 1px solid var(--vscode-panel-border);
+  background: var(--vscode-terminal-background, var(--vscode-textCodeBlock-background, rgba(128, 128, 128, 0.1)));
+  color: var(--vscode-terminal-foreground, var(--vscode-foreground));
+}
+
 .tool-summary-locations {
   display: flex;
   flex-wrap: wrap;

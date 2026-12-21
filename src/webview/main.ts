@@ -13,6 +13,7 @@ import { buildFileEditDiffPreview, type DiffPreviewRow } from "./fileEditDiff";
 import { highlightCodeForPath } from "./highlight";
 import {
   collapsibleToolOpen,
+  executeToolCommandLine,
   fetchUrlFromInput,
   flatPathToolLabel,
   formatToolInputForDisplay,
@@ -652,8 +653,11 @@ function renderToolSummaryLocations(
 }
 
 function renderCollapsibleToolSummary(item: Extract<ChatItem, { kind: "tool" }>): string {
-  const hint = toolSummaryHint(item);
+  const executeCommand = executeToolCommandLine(item);
+  const hint = executeCommand ? undefined : toolSummaryHint(item);
   const hintHtml = hint ? `<span class="tool-hint" title="${escapeHtml(hint)}">${escapeHtml(hint)}</span>` : "";
+  const summaryTitle = executeCommand ?? item.title;
+  const titleClass = executeCommand ? "tool-title tool-command-line" : "tool-title";
   const badge =
     item.status !== "completed"
       ? `<span class="badge ${escapeHtml(item.status)}">${escapeHtml(statusLabel(item.status))}</span>`
@@ -666,7 +670,7 @@ function renderCollapsibleToolSummary(item: Extract<ChatItem, { kind: "tool" }>)
   return `<summary class="tool-summary">
     <span class="tool-summary-row">
       ${toolIcon(item.toolKind, item.status)}
-      <span class="tool-title" title="${escapeHtml(item.title)}">${escapeHtml(item.title)}</span>
+      <span class="${titleClass}" title="${escapeHtml(summaryTitle)}">${escapeHtml(summaryTitle)}</span>
       ${hintHtml}
       ${focusOutput}
       ${badge}
@@ -757,7 +761,10 @@ function renderCollapsibleToolBody(item: Extract<ChatItem, { kind: "tool" }>): s
       parts.push(`<div class="tool-section"><div class="tool-label">Input</div><pre>${escapeHtml(input)}</pre></div>`);
     }
     if (showToolOutputSection(item)) {
-      parts.push(`<div class="tool-section"><div class="tool-label">Output</div><pre>${escapeHtml(item.output!)}</pre></div>`);
+      const outputClass = item.toolKind === "execute" ? "tool-terminal-output" : "";
+      parts.push(
+        `<div class="tool-section tool-section-output"><div class="tool-label">Output</div><pre class="${outputClass}">${escapeHtml(item.output!)}</pre></div>`,
+      );
     }
   }
   if (parts.length === 0) {

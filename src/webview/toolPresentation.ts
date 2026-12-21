@@ -25,6 +25,21 @@ function parseInput(input?: string): Record<string, unknown> | undefined {
   return undefined;
 }
 
+const EXECUTE_TITLE_RE = /^Execute [`'](.+)[`']$/s;
+
+export function executeToolCommandLine(item: Pick<ToolItem, "toolKind" | "input" | "title">): string | undefined {
+  if (item.toolKind !== "execute") {
+    return undefined;
+  }
+  const parsed = parseInput(item.input);
+  const command = pickString(parsed, ["command", "cmd", "script"]);
+  if (command) {
+    return command;
+  }
+  const fromTitle = EXECUTE_TITLE_RE.exec(item.title)?.[1];
+  return fromTitle && fromTitle.length > 0 ? fromTitle : undefined;
+}
+
 function pickString(record: Record<string, unknown> | undefined, keys: string[]): string | undefined {
   if (!record) {
     return undefined;
@@ -43,7 +58,7 @@ export function toolSummaryHint(item: Pick<ToolItem, "toolKind" | "input" | "loc
   const parsed = parseInput(item.input);
   switch (item.toolKind) {
     case "execute": {
-      const command = pickString(parsed, ["command", "cmd", "script"]);
+      const command = executeToolCommandLine(item);
       if (!command) {
         return undefined;
       }
@@ -116,6 +131,9 @@ export function showLocationsInToolSummary(item: Pick<ToolItem, "toolKind" | "lo
 }
 
 export function showToolInputSection(item: Pick<ToolItem, "toolKind" | "input" | "locations" | "title">): boolean {
+  if (item.toolKind === "execute" && executeToolCommandLine(item)) {
+    return false;
+  }
   const display = formatToolInputForDisplay(item);
   if (!display) {
     return false;

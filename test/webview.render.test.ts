@@ -580,6 +580,8 @@ test("execute tool expands while running", async () => {
   const details = transcript.querySelector<HTMLDetailsElement>("details.tool-execute");
   assert.ok(details?.open, "running execute tool should stay expanded");
   assert.match(details!.textContent ?? "", /npm test/);
+  assert.equal(details!.querySelector(".tool-command-line")?.textContent, "npm test");
+  assert.equal(details!.textContent?.includes("Input"), false);
 });
 
 test("in-progress edit defers diff preview until completed", async () => {
