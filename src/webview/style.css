@@ -169,10 +169,6 @@ body {
   left: auto;
 }
 
-.session-topbar .usage-wrap {
-  margin-right: 2px;
-}
-
 .session-tabs {
   flex: 1;
   min-width: 0;
@@ -634,17 +630,29 @@ button.link-btn:hover {
   background: var(--vscode-editorWidget-background, rgba(128, 128, 128, 0.08));
 }
 
-.session-home-usage-body[data-level="high"] .session-home-usage-bar-fill {
-  background: var(--vscode-inputValidation-errorBorder, #f14c4c);
+.session-home-usage-body[data-bar-state="unknown"] .session-home-usage-bar-fill {
+  background: var(--vscode-descriptionForeground);
+  opacity: 0.35;
 }
 
-.session-home-usage-body[data-level="mid"] .session-home-usage-bar-fill {
-  background: var(--vscode-inputValidation-warningBorder, #cca700);
+.session-home-usage-body[data-bar-state="ready"] .session-home-usage-bar-fill {
+  opacity: 1;
 }
 
-.session-home-usage-body[data-level="low"] .session-home-usage-bar-fill,
-.session-home-usage-body[data-level="unknown"] .session-home-usage-bar-fill {
-  background: var(--vscode-progressBar-background, var(--vscode-focusBorder));
+.session-home-usage-body[data-bar-state="ready"][data-ring-level="green"] .session-home-usage-bar-fill {
+  background: var(--vscode-charts-green, #89d185);
+}
+
+.session-home-usage-body[data-bar-state="ready"][data-ring-level="blue"] .session-home-usage-bar-fill {
+  background: var(--vscode-charts-blue, #3794ff);
+}
+
+.session-home-usage-body[data-bar-state="ready"][data-ring-level="yellow"] .session-home-usage-bar-fill {
+  background: var(--vscode-charts-yellow, var(--vscode-editorWarning-foreground, #cca700));
+}
+
+.session-home-usage-body[data-bar-state="ready"][data-ring-level="red"] .session-home-usage-bar-fill {
+  background: var(--vscode-charts-red, var(--vscode-errorForeground, #f14c4c));
 }
 
 .session-home-usage-summary {
@@ -1594,11 +1602,6 @@ details.tool > summary::-webkit-details-marker {
   color: var(--vscode-symbolIcon-propertyForeground, #9cdcfe);
 }
 
-.usage-wrap[data-state="unknown"] .usage-ring-fill {
-  stroke: var(--vscode-descriptionForeground);
-  opacity: 0.35;
-}
-
 #plansButton.active {
   background: var(--vscode-toolbar-hoverBackground, rgba(127, 127, 127, 0.15));
 }
@@ -1892,77 +1895,85 @@ details.tool > summary::-webkit-details-marker {
   gap: 2px;
 }
 
-.usage-wrap {
-  position: relative;
+/* AI-assisted: usage indicator at the bottom of the composer, with one total plan usage bar */
+.composer-usage {
   display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 20px;
-  height: 20px;
-  margin-right: 2px;
-  flex-shrink: 0;
-  cursor: default;
-  outline: none;
+  flex-direction: column;
+  gap: 4px;
+  padding: 0 2px;
 }
 
-.usage-ring {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  display: block;
+.composer-usage-labels {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
 }
 
-.usage-pct {
-  position: relative;
-  z-index: 1;
-  font-size: 6px;
-  font-weight: 600;
-  line-height: 1;
-  letter-spacing: -0.02em;
-  color: var(--vscode-foreground);
-  pointer-events: none;
-  user-select: none;
+.composer-usage-item {
+  min-width: 0;
 }
 
-.usage-wrap[data-state="unknown"] .usage-pct {
+.composer-usage-label {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px;
+  font-size: 10px;
+  line-height: 1.3;
   color: var(--vscode-descriptionForeground);
-  font-weight: 500;
+  white-space: nowrap;
 }
 
-.usage-ring-track {
-  stroke: var(--vscode-progressBar-background, rgba(128, 128, 128, 0.25));
-  opacity: 0.45;
+.composer-usage-label > span:first-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
-.usage-ring-fill {
-  stroke: var(--vscode-progressBar-background, var(--vscode-focusBorder));
-  transition: stroke-dashoffset 0.2s ease;
+.composer-usage-value {
+  flex-shrink: 0;
+  color: var(--vscode-foreground);
+  font-variant-numeric: tabular-nums;
 }
 
-.usage-wrap[data-level="mid"] .usage-ring-fill {
-  stroke: var(--vscode-editorWarning-foreground, #cca700);
+.composer-usage-item[data-state="unknown"] .composer-usage-value {
+  color: var(--vscode-descriptionForeground);
 }
 
-.usage-wrap[data-level="high"] .usage-ring-fill {
-  stroke: var(--vscode-errorForeground, #f14c4c);
+.composer-usage-bar {
+  height: 1.5px;
+  border-radius: 1px;
+  background: color-mix(in srgb, var(--vscode-foreground) 12%, transparent);
+  overflow: hidden;
 }
 
-.usage-tip {
-  position: absolute;
-  right: 0;
-  top: calc(100% + 6px);
-  z-index: 30;
-  min-width: 180px;
-  padding: 8px 10px;
-  border-radius: 6px;
-  border: 1px solid var(--vscode-widget-border, var(--vscode-panel-border));
-  background: var(--vscode-editorHoverWidget-background, var(--vscode-dropdown-background));
-  color: var(--vscode-editorHoverWidget-foreground, var(--vscode-foreground));
-  font-size: 11px;
-  line-height: 1.45;
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.2);
-  pointer-events: none;
+.composer-usage-bar-fill {
+  height: 100%;
+  width: 0;
+  border-radius: 1px;
+  background: var(--vscode-descriptionForeground);
+  opacity: 0.35;
+  transition: width 0.2s ease;
+}
+
+.composer-usage[data-bar-state="ready"] .composer-usage-bar-fill {
+  opacity: 1;
+}
+
+.composer-usage[data-bar-state="ready"][data-ring-level="green"] .composer-usage-bar-fill {
+  background: var(--vscode-charts-green, #89d185);
+}
+
+.composer-usage[data-bar-state="ready"][data-ring-level="blue"] .composer-usage-bar-fill {
+  background: var(--vscode-charts-blue, #3794ff);
+}
+
+.composer-usage[data-bar-state="ready"][data-ring-level="yellow"] .composer-usage-bar-fill {
+  background: var(--vscode-charts-yellow, var(--vscode-editorWarning-foreground, #cca700));
+}
+
+.composer-usage[data-bar-state="ready"][data-ring-level="red"] .composer-usage-bar-fill {
+  background: var(--vscode-charts-red, var(--vscode-errorForeground, #f14c4c));
 }
 
 .composer-contexts {

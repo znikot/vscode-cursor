@@ -46,14 +46,6 @@ export function renderChatHtml(webview: vscode.Webview, extensionUri: vscode.Uri
         <button type="button" class="ghost session-topbar-scroll session-topbar-scroll-right" id="sessionTabsRight" title="Scroll right" aria-label="Scroll sessions right"><span class="codicon codicon-chevron-right"></span></button>
       </div>
       <div class="session-topbar-actions">
-        <div id="usageWrap" class="usage-wrap hidden" tabindex="0" aria-label="Usage">
-          <svg id="usageRing" class="usage-ring" viewBox="0 0 36 36" aria-hidden="true">
-            <circle class="usage-ring-track" cx="18" cy="18" r="15" fill="none" stroke-width="2.5" />
-            <circle class="usage-ring-fill" cx="18" cy="18" r="15" fill="none" stroke-width="2.5" stroke-linecap="round" transform="rotate(-90 18 18)" />
-          </svg>
-          <span id="usagePct" class="usage-pct" aria-hidden="true"></span>
-          <div id="usageTip" class="usage-tip hidden" role="tooltip"></div>
-        </div>
         <button class="ghost" id="plansButton" title="Plans" aria-label="Plans"><span class="codicon codicon-checklist" aria-hidden="true"></span></button>
         <button class="ghost" id="sessionsButton" title="Session history" aria-label="Session history"><span class="codicon codicon-history"></span></button>
         <button class="ghost" id="newButton" title="New session" aria-label="New session"><span class="codicon codicon-add"></span></button>
@@ -179,6 +171,20 @@ export function renderChatHtml(webview: vscode.Webview, extensionUri: vscode.Uri
           <button class="ghost hidden" id="stop" title="Stop" aria-label="Stop"><span class="codicon codicon-debug-stop"></span></button>
           <button class="ghost" id="send" title="Send" aria-label="Send"><span class="codicon codicon-send"></span></button>
         </div>
+      </div>
+      <div id="usageWrap" class="composer-usage hidden" aria-label="用量">
+        <div class="composer-usage-labels">
+          <div class="composer-usage-item" data-usage-item="plan">
+            <div class="composer-usage-label"><span>套餐用量</span><span class="composer-usage-value"></span></div>
+          </div>
+          <div class="composer-usage-item" data-usage-item="cursor">
+            <div class="composer-usage-label"><span>cursor模型</span><span class="composer-usage-value"></span></div>
+          </div>
+          <div class="composer-usage-item" data-usage-item="other">
+            <div class="composer-usage-label"><span>其它模型</span><span class="composer-usage-value"></span></div>
+          </div>
+        </div>
+        <div class="composer-usage-bar" role="progressbar" aria-label="套餐用量" aria-valuemin="0" aria-valuemax="100"><div class="composer-usage-bar-fill"></div></div>
       </div>
     </footer>
   </div>

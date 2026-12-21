@@ -110,10 +110,6 @@ const mentionMenu = $("#mentionMenu");
 const commandMenu = $("#commandMenu");
 const attachMenu = $("#attachMenu");
 const usageWrap = $("#usageWrap");
-const usageRingFill = document.querySelector<SVGCircleElement>("#usageRing .usage-ring-fill");
-const usagePct = $("#usagePct");
-const usageTip = $("#usageTip");
-const USAGE_RING_LEN = 2 * Math.PI * 15;
 
 const itemElements = new Map<string, HTMLElement>();
 const itemData = new Map<string, ChatItem>();
@@ -268,10 +264,6 @@ function renderDiffPreviewRows(rows: DiffPreviewRow[], filePath: string): string
     .join("");
 }
 
-function setUsagePctLabel(text: string): void {
-  usagePct.textContent = text;
-}
-
 function simplifyUsagePoolName(name: string): string {
   return name.replace(/\s*模型\s*$/u, "").trim() || name;
 }
@@ -321,54 +313,130 @@ function usageHeadline(usage: SessionUsage | undefined): string {
   return `${pct}%`;
 }
 
-function usageLevel(usage: SessionUsage | undefined): "unknown" | "low" | "mid" | "high" {
-  if (!usage) {
-    return "unknown";
+/** Color of a usage progress bar, using the same percentage quarters as the usage ring. */
+// AI-assisted: map usage percentage quarters to green, blue, yellow, and red
+function usageRingLevel(percent: number, unlimited = false): "green" | "blue" | "yellow" | "red" {
+  if (unlimited) {
+    return "green";
   }
-  const pct = Math.round((usage.used / usage.size) * 100);
-  return pct >= 90 ? "high" : pct >= 70 ? "mid" : "low";
+  const pct = Math.round(Math.min(100, Math.max(0, percent)));
+  if (pct <= 25) {
+    return "green";
+  }
+  if (pct <= 50) {
+    return "blue";
+  }
+  if (pct <= 75) {
+    return "yellow";
+  }
+  return "red";
+}
+
+type ComposerUsageMetric = {
+  percent?: number;
+  unlimited?: boolean;
+};
+
+function findPlanPoolPercent(
+  pools: { name: string; percent: number }[] | undefined,
+  match: (name: string) => boolean,
+): number | undefined {
+  const pool = pools?.find((item) => match(item.name.replace(/\s+/gu, "")));
+  return pool && Number.isFinite(pool.percent) ? pool.percent : undefined;
+}
+
+// AI-assisted: show plan usage, Cursor models, and other models as label rows with one total usage bar
+function composerUsageMetrics(usage: SessionUsage | undefined): Record<"plan" | "cursor" | "other", ComposerUsageMetric> {
+  if (!usage || usage.kind !== "plan") {
+    return { plan: {}, cursor: {}, other: {} };
+  }
+  const planPercent = usage.size > 0 ? (usage.used / usage.size) * 100 : undefined;
+  const cursorPercent = findPlanPoolPercent(usage.planPools, (name) => /cursor/i.test(name));
+  const otherPercent = findPlanPoolPercent(usage.planPools, (name) => /其他|其它|other/i.test(name));
+  return {
+    plan: usage.planUnlimited ? { unlimited: true, percent: 0 } : { percent: planPercent },
+    cursor: { percent: cursorPercent },
+    other: { percent: otherPercent },
+  };
 }
 
 function renderUsageRing(usage: SessionUsage | undefined, connected: boolean): void {
-  if ((!connected && !usage) || !usageRingFill) {
+  if (!connected && !usage) {
     usageWrap.classList.add("hidden");
-    usageTip.classList.add("hidden");
-    setUsagePctLabel("");
     return;
   }
   usageWrap.classList.remove("hidden");
-  usageRingFill.style.strokeDasharray = String(USAGE_RING_LEN);
-  if (!usage) {
-    usageWrap.dataset.state = "unknown";
-    usageWrap.dataset.level = "low";
-    usageRingFill.style.strokeDashoffset = String(USAGE_RING_LEN * 0.85);
-    setUsagePctLabel("…");
-    const lines = usageDetailLines(undefined);
-    usageTip.innerHTML = lines.map((line) => `<div>${escapeHtml(line)}</div>`).join("");
-    usageWrap.title = lines.join("\n");
-    return;
-  }
-  usageWrap.dataset.state = "ready";
-  const ratio = Math.min(1, Math.max(0, usage.used / usage.size));
-  const pct = Math.round(ratio * 100);
-  usageRingFill.style.strokeDashoffset = String(USAGE_RING_LEN * (1 - ratio));
-  usageWrap.dataset.level = usageLevel(usage);
-  setUsagePctLabel(usage.planUnlimited ? "∞" : `${pct}%`);
+  usageWrap.dataset.state = usage && usage.kind === "plan" ? "ready" : "unknown";
+  const metrics = composerUsageMetrics(usage);
   const lines = usageDetailLines(usage);
-  usageTip.innerHTML = lines.map((line) => `<div>${escapeHtml(line)}</div>`).join("");
   usageWrap.title = lines.join("\n");
+
+  for (const item of usageWrap.querySelectorAll<HTMLElement>(".composer-usage-item")) {
+    const key = item.dataset.usageItem as "plan" | "cursor" | "other";
+    const metric = metrics[key] ?? {};
+    const value = item.querySelector<HTMLElement>(".composer-usage-value");
+    const known = metric.unlimited === true || metric.percent !== undefined;
+    const percent = metric.unlimited ? 0 : Math.min(100, Math.max(0, metric.percent ?? 0));
+    const rounded = Math.round(percent);
+    const label = metric.unlimited ? "∞" : known ? `${rounded}%` : usage ? "—" : "…";
+
+    if (value) {
+      value.textContent = label;
+    }
+    item.dataset.state = known ? "ready" : "unknown";
+  }
+
+  const plan = metrics.plan;
+  const bar = usageWrap.querySelector<HTMLElement>(".composer-usage-bar");
+  const fill = usageWrap.querySelector<HTMLElement>(".composer-usage-bar-fill");
+  const planKnown = plan.unlimited === true || plan.percent !== undefined;
+  const planPercent = plan.unlimited ? 0 : Math.min(100, Math.max(0, plan.percent ?? 0));
+  const planRounded = Math.round(planPercent);
+  const planLabel = plan.unlimited ? "∞" : planKnown ? `${planRounded}%` : usage ? "—" : "…";
+
+  if (planKnown) {
+    usageWrap.dataset.barState = "ready";
+    usageWrap.dataset.ringLevel = usageRingLevel(planPercent, plan.unlimited === true);
+  } else {
+    usageWrap.dataset.barState = "unknown";
+    delete usageWrap.dataset.ringLevel;
+  }
+  if (fill) {
+    fill.style.width = `${planKnown && !plan.unlimited ? planPercent : 0}%`;
+  }
+  if (bar) {
+    if (planKnown && !plan.unlimited) {
+      bar.setAttribute("aria-valuenow", String(planRounded));
+      bar.setAttribute("aria-valuetext", `${planRounded}%`);
+    } else {
+      bar.removeAttribute("aria-valuenow");
+      bar.setAttribute("aria-valuetext", planLabel);
+    }
+  }
 }
 
 function renderSessionHomeUsage(usage: SessionUsage | undefined): void {
-  const level = usageLevel(usage);
   const headline = usageHeadline(usage);
   const lines = usageDetailLines(usage);
-  const ratio = usage ? Math.min(1, Math.max(0, usage.used / usage.size)) : 0;
+  const ratio = usage && !usage.planUnlimited ? Math.min(1, Math.max(0, usage.used / usage.size)) : 0;
+  const pct = Math.round(ratio * 100);
   const bar =
     usage && !usage.planUnlimited
-      ? `<div class="session-home-usage-bar" role="presentation"><div class="session-home-usage-bar-fill" style="width:${Math.round(ratio * 100)}%"></div></div>`
+      ? `<div class="session-home-usage-bar" role="presentation"><div class="session-home-usage-bar-fill" style="width:${pct}%"></div></div>`
       : "";
-  sessionHomeUsageBody.dataset.level = level;
+  if (!usage || usage.kind !== "plan") {
+    sessionHomeUsageBody.dataset.barState = "unknown";
+    delete sessionHomeUsageBody.dataset.ringLevel;
+    delete sessionHomeUsageBody.dataset.level;
+  } else if (usage.planUnlimited) {
+    sessionHomeUsageBody.dataset.barState = "ready";
+    sessionHomeUsageBody.dataset.ringLevel = "green";
+    delete sessionHomeUsageBody.dataset.level;
+  } else {
+    sessionHomeUsageBody.dataset.barState = "ready";
+    sessionHomeUsageBody.dataset.ringLevel = usageRingLevel(pct, false);
+    delete sessionHomeUsageBody.dataset.level;
+  }
   sessionHomeUsageBody.innerHTML = `<div class="session-home-usage-summary">
       <span class="session-home-usage-headline">${escapeHtml(headline)}</span>
       <span class="session-home-usage-caption">${escapeHtml(lines[0] ?? "")}</span>
@@ -2283,15 +2351,6 @@ input.addEventListener("paste", (event) => {
     composerChanged();
   }
 });
-
-usageWrap.addEventListener("mouseenter", () => {
-  if (!usageWrap.classList.contains("hidden")) {
-    usageTip.classList.remove("hidden");
-  }
-});
-usageWrap.addEventListener("mouseleave", () => usageTip.classList.add("hidden"));
-usageWrap.addEventListener("focus", () => usageTip.classList.remove("hidden"));
-usageWrap.addEventListener("blur", () => usageTip.classList.add("hidden"));
 
 function toggleComposerPicker(menu: HTMLElement, button: HTMLButtonElement): void {
   const willOpen = menu.classList.contains("hidden");

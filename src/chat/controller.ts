@@ -603,11 +603,12 @@ export class ChatController implements vscode.Disposable {
     };
   }
 
+  // AI-assisted: prefer plan quota so the composer usage bars keep plan and model-pool percentages
   private displayUsage(): SessionUsage | undefined {
-    if (this.usage) {
-      return this.usage;
+    if (this.planUsage) {
+      return this.planUsage;
     }
-    return this.planUsage;
+    return this.usage;
   }
 
   private async refreshPlanUsage(): Promise<void> {

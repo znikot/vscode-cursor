@@ -19,14 +19,6 @@ const html = `<!DOCTYPE html><html><body>
         <button type="button" class="ghost session-topbar-scroll session-topbar-scroll-right" id="sessionTabsRight"></button>
       </div>
       <div class="session-topbar-actions">
-        <div id="usageWrap" class="usage-wrap hidden" tabindex="0">
-          <svg id="usageRing" class="usage-ring" viewBox="0 0 36 36">
-            <circle class="usage-ring-track" cx="18" cy="18" r="15" fill="none" stroke-width="2.5" />
-            <circle class="usage-ring-fill" cx="18" cy="18" r="15" fill="none" stroke-width="2.5" stroke-linecap="round" transform="rotate(-90 18 18)" />
-          </svg>
-          <span id="usagePct" class="usage-pct"></span>
-          <div id="usageTip" class="usage-tip hidden"></div>
-        </div>
         <button id="plansButton" type="button"></button>
         <button id="sessionsButton"></button><button id="newButton"></button><button id="settingsButton"></button>
       </div>
@@ -105,6 +97,20 @@ const html = `<!DOCTYPE html><html><body>
           <button class="ghost hidden" id="stop"></button>
           <button class="ghost" id="send"></button>
         </div>
+      </div>
+      <div id="usageWrap" class="composer-usage hidden" aria-label="用量">
+        <div class="composer-usage-labels">
+          <div class="composer-usage-item" data-usage-item="plan">
+            <div class="composer-usage-label"><span>套餐用量</span><span class="composer-usage-value"></span></div>
+          </div>
+          <div class="composer-usage-item" data-usage-item="cursor">
+            <div class="composer-usage-label"><span>cursor模型</span><span class="composer-usage-value"></span></div>
+          </div>
+          <div class="composer-usage-item" data-usage-item="other">
+            <div class="composer-usage-label"><span>其它模型</span><span class="composer-usage-value"></span></div>
+          </div>
+        </div>
+        <div class="composer-usage-bar" role="progressbar" aria-label="套餐用量" aria-valuemin="0" aria-valuemax="100"><div class="composer-usage-bar-fill"></div></div>
       </div>
     </footer>
   </div>
@@ -745,18 +751,91 @@ test("error state shows retry and log actions", async () => {
   assert.ok(document.querySelector("#banner")!.classList.contains("hidden"), "banner clears once connected");
 });
 
-test("shows usage ring when connected, even before usage_update arrives", async () => {
+function usageItem(key: string): HTMLElement {
+  return document.querySelector<HTMLElement>(`#usageWrap [data-usage-item="${key}"]`)!;
+}
+
+function usageItemValue(key: string): string {
+  return usageItem(key).querySelector(".composer-usage-value")!.textContent ?? "";
+}
+
+function usageBarWidth(): string {
+  return document.querySelector<HTMLElement>("#usageWrap .composer-usage-bar-fill")!.style.width;
+}
+
+test("shows usage bars at the bottom of the composer when connected, even before usage arrives", async () => {
   host({ type: "session", session: { ...emptySession } });
   await tick();
-  const ring = document.querySelector<HTMLElement>("#usageWrap")!;
-  assert.ok(!ring.classList.contains("hidden"), "usage ring should show when connected");
-  host({ type: "session", session: { ...emptySession, usage: { used: 50_000, size: 200_000, kind: "context" } } });
-  await tick();
-  assert.equal(ring.dataset.state, "ready");
-  assert.equal(document.querySelector("#usagePct")!.textContent, "25%");
+  const usage = document.querySelector<HTMLElement>("#usageWrap")!;
+  assert.ok(!usage.classList.contains("hidden"), "usage bars should show when connected");
+  assert.equal(usage.parentElement?.tagName, "FOOTER");
+  assert.ok(usage.parentElement?.classList.contains("composer"), "usage bars sit inside the composer");
+  assert.ok(usage.previousElementSibling?.classList.contains("composer-box"), "usage bars sit below the composer box");
+  assert.equal(document.querySelector(".session-topbar #usageWrap"), null, "top bar no longer shows the usage ring");
+  const labels = [...usage.querySelectorAll(".composer-usage-label > span:first-child")].map((node) => node.textContent);
+  assert.deepEqual(labels, ["套餐用量", "cursor模型", "其它模型"]);
+  const labelsRow = usage.querySelector(".composer-usage-labels")!;
+  const sharedBar = usage.querySelector(".composer-usage-bar")!;
+  assert.ok(labelsRow.compareDocumentPosition(sharedBar) & dom.window.Node.DOCUMENT_POSITION_FOLLOWING, "progress bar is below label row");
+  assert.equal(usage.querySelectorAll(".composer-usage-bar").length, 1, "only one shared progress bar");
+  for (const key of ["plan", "cursor", "other"]) {
+    assert.equal(usageItemValue(key), "…");
+    assert.equal(usageItem(key).dataset.state, "unknown");
+  }
 });
 
-test("shows plan usage percent in the ring center", async () => {
+test("colors composer usage progress bars by percentage quarter", async () => {
+  const cases: Array<[number, string, string]> = [
+    [0, "0%", "green"],
+    [25, "25%", "green"],
+    [26, "26%", "blue"],
+    [50, "50%", "blue"],
+    [51, "51%", "yellow"],
+    [75, "75%", "yellow"],
+    [76, "76%", "red"],
+    [100, "100%", "red"],
+  ];
+  for (const [used, label, level] of cases) {
+    host({
+      type: "session",
+      session: {
+        ...emptySession,
+        usage: {
+          used,
+          size: 100,
+          kind: "plan",
+          planPools: [
+            { name: "Cursor 模型", percent: used },
+            { name: "其他模型", percent: used },
+          ],
+        },
+      },
+    });
+    await tick();
+    assert.equal(usageItemValue("plan"), label);
+    assert.equal(usageItemValue("cursor"), label);
+    assert.equal(usageItemValue("other"), label);
+    const usage = document.querySelector<HTMLElement>("#usageWrap")!;
+    assert.equal(usage.dataset.ringLevel, level, `${label} should use ${level}`);
+    assert.equal(usageBarWidth(), `${used}%`);
+  }
+
+  host({
+    type: "session",
+    session: { ...emptySession, usage: { used: 0, size: 100, kind: "plan", planUnlimited: true } },
+  });
+  await tick();
+  assert.equal(usageItemValue("plan"), "∞");
+  assert.equal(document.querySelector<HTMLElement>("#usageWrap")!.dataset.ringLevel, "green");
+  assert.equal(usageBarWidth(), "0%");
+
+  host({ type: "session", session: { ...emptySession } });
+  await tick();
+  assert.equal(document.querySelector<HTMLElement>("#usageWrap")!.dataset.state, "unknown");
+  assert.equal(document.querySelector<HTMLElement>("#usageWrap")!.dataset.ringLevel, undefined);
+});
+
+test("shows plan usage and model pool percentages on the composer usage bars", async () => {
   host({ type: "session", session: { ...emptySession } });
   await tick();
   host({
@@ -768,14 +847,24 @@ test("shows plan usage percent in the ring center", async () => {
         size: 100,
         kind: "plan",
         planPools: [
-          { name: "Cursor 模型", percent: 40 },
-          { name: "其他模型", percent: 42 },
+          { name: "Cursor 模型", percent: 60 },
+          { name: "其他模型", percent: 80 },
         ],
       },
     },
   });
   await tick();
-  assert.equal(document.querySelector("#usagePct")!.textContent, "42%");
+  assert.equal(usageItemValue("plan"), "42%");
+  assert.equal(usageItemValue("cursor"), "60%");
+  assert.equal(usageItemValue("other"), "80%");
+  assert.equal(usageBarWidth(), "42%", "shared bar reflects total plan usage only");
+  assert.equal(document.querySelector<HTMLElement>("#usageWrap")!.dataset.ringLevel, "blue");
+
+  host({ type: "session", session: { ...emptySession, usage: { used: 50_000, size: 200_000, kind: "context" } } });
+  await tick();
+  assert.equal(usageItemValue("plan"), "—", "context usage is not labeled as plan usage");
+  assert.equal(usageItemValue("cursor"), "—");
+  assert.equal(usageItemValue("other"), "—");
 });
 
 test("fast toggle reflects the model parameter and reports changes", async () => {
@@ -900,7 +989,9 @@ test("idle home hides the composer and shows usage with recent sessions", async 
   assert.ok(!document.querySelector("#sessionTopbar")!.classList.contains("hidden"), "top bar visible on idle home (plans nav)");
   const home = document.querySelector<HTMLElement>("#sessionHome")!;
   assert.ok(!home.classList.contains("hidden"), "idle home visible");
-  const usageText = document.querySelector("#sessionHomeUsageBody")!.textContent ?? "";
+  const usageBody = document.querySelector<HTMLElement>("#sessionHomeUsageBody")!;
+  const usageText = usageBody.textContent ?? "";
+  assert.equal(usageBody.dataset.ringLevel, "blue", "idle home usage bar uses quarter colors");
   assert.match(usageText, /42%/);
   assert.match(usageText, /Cursor: 40%/);
   assert.match(usageText, /其他: 42%/);
