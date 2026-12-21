@@ -108,7 +108,15 @@ export function mergeTodoSnapshotsIntoDocument(
   return { ...doc, todos: existing };
 }
 
+// AI-assisted: accept Update TODOs input stored or delivered as a JSON string
 export function parseTodosFromToolInput(rawInput: unknown): { todos: AcpTodoSnapshot[]; merge: boolean } | undefined {
+  if (typeof rawInput === "string") {
+    try {
+      rawInput = JSON.parse(rawInput);
+    } catch {
+      return undefined;
+    }
+  }
   if (!rawInput || typeof rawInput !== "object") {
     return undefined;
   }

@@ -931,6 +931,31 @@ test("clearing removes the transcript", async () => {
   assert.equal(transcript.children.length, 0);
 });
 
+test("plan card shows open button after planUri patch", async () => {
+  host({
+    type: "item.add",
+    item: {
+      kind: "plan",
+      id: "plan-1",
+      entries: [{ content: "PR1: inbox", priority: "medium", status: "pending" }],
+      at: 1,
+    },
+  });
+  await tick();
+  assert.ok(!document.querySelector(".plan-card-open"), "open button hidden until planUri is known");
+
+  host({
+    type: "item.patch",
+    id: "plan-1",
+    patch: { planUri: "file:///tmp/demo.plan.md" },
+  });
+  await tick();
+  const openBtn = document.querySelector<HTMLButtonElement>('.item[data-id="plan-1"] .plan-card-open');
+  assert.ok(openBtn, "open button appears when planUri is bound");
+  openBtn!.click();
+  assert.deepEqual(posted.at(-1), { type: "openPlanLink", planUri: "file:///tmp/demo.plan.md" });
+});
+
 test("long streaming replies still render markdown, coalesced per animation frame", async () => {
   const pad = "x".repeat(2_600);
   const text = `${pad}\n\n**bold**`;

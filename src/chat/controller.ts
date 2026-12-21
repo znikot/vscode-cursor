@@ -101,10 +101,22 @@ import {
   type PlanTodo,
 } from "../plans/planFileFormat.ts";
 import { bindPlanSession, lookupPlanSession, lookupPlanUriForSession } from "../plans/planBindings.ts";
+import {
+  choosePlanFileForSession,
+  createPlanName,
+  isCreatePlanTool,
+  planPathFromCreatePlanOutput,
+} from "../plans/createdPlanPath.ts";
 import { resolvePlanSessionId } from "../plans/planSession.ts";
 import type { PlanCatalogEntryView } from "./protocol.ts";
-import { scanPlanCatalog, type PlanCatalogEntry } from "../plans/planIndex.ts";
-import { mergeRecentPlans } from "../plans/planIndex.ts";
+import {
+  homePlansDir,
+  mergeRecentPlans,
+  scanPlanCatalog,
+  workspacePlansDir,
+  type PlanCatalogEntry,
+} from "../plans/planIndex.ts";
+import * as nodeFs from "node:fs/promises";
 import { searchPlanCatalog } from "../plans/planSearch.ts";
 import type { PlanCatalogPayload } from "./protocol.ts";
 import { openPlanInEditor } from "../plans/openPlan.ts";
@@ -250,6 +262,8 @@ export class ChatController implements vscode.Disposable {
   private planChatTodosCache: PlanTodo[] = [];
   /** Plan files already linked this session (avoid treating reads as new plans). */
   private readonly linkedPlanPaths = new Set<string>();
+  private planTodoSyncQueue: Promise<void> = Promise.resolve();
+  private planTodoSeed: Promise<void> = Promise.resolve();
   private readonly planBuildStateListeners = new Set<() => void>();
 
   constructor(context: vscode.ExtensionContext, log: vscode.LogOutputChannel) {
@@ -411,12 +425,16 @@ export class ChatController implements vscode.Disposable {
     if (!isCursorPlanUri(fsPath) || !this.sessionId) {
       return;
     }
+    const sessionId = this.sessionId;
     const uri = vscode.Uri.file(fsPath);
-    await bindPlanSession(this.context, uri, this.sessionId);
+    await bindPlanSession(this.context, uri, sessionId);
+    if (this.sessionId !== sessionId) {
+      return;
+    }
     this.rememberActivePlan(uri);
     void this.refreshPlanCatalog();
     if (!getConfig().autoOpenPlan) {
-      if (created) {
+      if (created && !this.items.some((item) => item.kind === "plan")) {
         this.upsertPlanLink(uri);
       }
       return;
@@ -443,6 +461,22 @@ export class ChatController implements vscode.Disposable {
     });
   }
 
+  private storedToolForCall(call: { toolCallId?: string | null }): Extract<ChatItem, { kind: "tool" }> | undefined {
+    const storedId = this.toolByCallId.get(String(call.toolCallId ?? ""));
+    const stored = storedId ? this.itemById.get(storedId) : undefined;
+    return stored?.kind === "tool" ? stored : undefined;
+  }
+
+  private toolIsCreatePlan(call: ToolCall | (ToolCallUpdate & { toolCallId: string })): boolean {
+    const stored = this.storedToolForCall(call);
+    return isCreatePlanTool({
+      title: call.title ?? stored?.title,
+      name: call.name ?? stored?.name,
+      kind: call.kind ?? stored?.toolKind,
+      rawInput: call.rawInput ?? stored?.input,
+    });
+  }
+
   private collectPlanPathsFromTool(call: ToolCall | (ToolCallUpdate & { toolCallId: string })): string[] {
     const paths = new Set<string>();
     const ingest = (value: unknown): void => {
@@ -450,6 +484,7 @@ export class ChatController implements vscode.Disposable {
         paths.add(value);
       }
     };
+    const createPlan = this.toolIsCreatePlan(call);
     ingest(call.rawInput && typeof call.rawInput === "object" ? (call.rawInput as { path?: string }).path : undefined);
     if (typeof call.rawInput === "string") {
       try {
@@ -463,13 +498,118 @@ export class ChatController implements vscode.Disposable {
       ingest(location.path);
     }
     if (call.content) {
-      for (const block of call.content as { type?: string; path?: string }[]) {
+      for (const block of call.content as { type?: string; path?: string; content?: { text?: string } }[]) {
         if (block.type === "diff" && block.path) {
           ingest(block.path);
         }
+        if (createPlan && block.type === "content" && typeof block.content?.text === "string") {
+          ingest(planPathFromCreatePlanOutput(block.content.text));
+        }
+      }
+    }
+    if (createPlan) {
+      ingest(planPathFromCreatePlanOutput(call.rawOutput));
+      const stored = this.storedToolForCall(call);
+      if (stored) {
+        ingest(planPathFromCreatePlanOutput(stored.output));
       }
     }
     return [...paths];
+  }
+
+  /** Find a plan file named with this session's id when Create Plan output omitted the path. */
+  // AI-assisted: locate the saved plan file for the current session on disk
+  private async findPlanFileForSession(sessionId: string, planName?: string): Promise<string | undefined> {
+    const dirs = [workspacePlansDir(workspaceCwd()), homePlansDir()].filter(
+      (dir): dir is string => typeof dir === "string" && dir.length > 0,
+    );
+    const files: { path: string; mtimeMs: number }[] = [];
+    for (const dir of dirs) {
+      let names: string[];
+      try {
+        names = await nodeFs.readdir(dir);
+      } catch {
+        continue;
+      }
+      for (const name of names) {
+        if (!name.endsWith(".plan.md")) {
+          continue;
+        }
+        const full = path.join(dir, name);
+        try {
+          const stat = await nodeFs.stat(full);
+          if (stat.isFile()) {
+            files.push({ path: full, mtimeMs: stat.mtimeMs });
+          }
+        } catch {
+          // skip unreadable
+        }
+      }
+    }
+    return choosePlanFileForSession(files, sessionId, planName);
+  }
+
+  // AI-assisted: link the plan file created by Create Plan even when its output has no path
+  private async linkCreatePlanWithoutOutput(
+    call: ToolCall | (ToolCallUpdate & { toolCallId: string }),
+    sessionId: string,
+  ): Promise<void> {
+    const stored = this.storedToolForCall(call);
+    const planName = createPlanName({
+      title: call.title ?? stored?.title,
+      rawInput: call.rawInput ?? stored?.input,
+    });
+    const planPath = await this.findPlanFileForSession(sessionId, planName);
+    if (!planPath || this.sessionId !== sessionId) {
+      return;
+    }
+    const created = !this.linkedPlanPaths.has(planPath);
+    this.linkedPlanPaths.add(planPath);
+    await this.onPlanFileLinked(planPath, created);
+  }
+
+  /** Recover the plan file for a restored transcript whose plan card has no planUri. */
+  // AI-assisted: restore the open-plan link for plan cards saved without a plan file
+  private async recoverPlanUriForRestoredItems(sessionId: string): Promise<void> {
+    if (this.sessionId !== sessionId) {
+      return;
+    }
+    const planItems = this.items.filter((item) => item.kind === "plan");
+    if (planItems.length === 0 || planItems.every((item) => item.kind === "plan" && item.planUri)) {
+      return;
+    }
+    if (lookupPlanUriForSession(this.context, sessionId)) {
+      return;
+    }
+    let latest: Extract<ChatItem, { kind: "tool" }> | undefined;
+    for (const item of this.items) {
+      if (
+        item.kind === "tool" &&
+        item.status === "completed" &&
+        isCreatePlanTool({ title: item.title, name: item.name, toolKind: item.toolKind, rawInput: item.input })
+      ) {
+        latest = item;
+      }
+    }
+    if (!latest) {
+      return;
+    }
+    let planPath = planPathFromCreatePlanOutput(latest.output);
+    if (!planPath) {
+      planPath = await this.findPlanFileForSession(
+        sessionId,
+        createPlanName({ title: latest.title, rawInput: latest.input }),
+      );
+    }
+    if (!planPath || this.sessionId !== sessionId) {
+      return;
+    }
+    if (this.items.some((item) => item.kind === "plan" && item.planUri)) {
+      return;
+    }
+    const created = !this.linkedPlanPaths.has(planPath);
+    this.linkedPlanPaths.add(planPath);
+    await this.onPlanFileLinked(planPath, created);
   }
 
   private refreshLinkedPlanPathsFromTranscript(): void {
@@ -498,7 +638,7 @@ export class ChatController implements vscode.Disposable {
       return paths;
     }
     const name = String(call.name ?? call.title ?? "").toLowerCase();
-    if (/create_plan|createplan|write|strreplace|apply_patch|editnotebook/i.test(name)) {
+    if (this.toolIsCreatePlan(call) || /create_plan|createplan|write|strreplace|apply_patch|editnotebook/i.test(name)) {
       return paths;
     }
     if (call.content) {
@@ -1037,6 +1177,7 @@ export class ChatController implements vscode.Disposable {
     this.refreshLinkedPlanPathsFromTranscript();
     this.enrichPlanItemsWithBoundUri(sessionId);
     this.rebindPlanTodoState(sessionId);
+    void this.replayStoredTodoUpdates(sessionId);
   }
 
   private cancelActiveSessionLoad(): void {
@@ -1633,6 +1774,7 @@ export class ChatController implements vscode.Disposable {
       this.markAgentSessionSynced(sessionId);
       this.enrichPlanItemsWithBoundUri(sessionId);
       this.rebindPlanTodoState(sessionId);
+      void this.replayStoredTodoUpdates(sessionId);
       void this.applyConfiguredSessionDefaults();
       void this.refreshSessions();
     } finally {
@@ -2812,13 +2954,18 @@ export class ChatController implements vscode.Disposable {
   }
 
   private notifyPlanPathsFromTool(call: ToolCall | (ToolCallUpdate & { toolCallId: string })): void {
-    if (call.status !== "completed") {
+    const status = call.status ?? this.storedToolForCall(call)?.status;
+    if (status !== "completed") {
       return;
     }
-    for (const planPath of this.planPathsWrittenByTool(call)) {
+    const written = this.planPathsWrittenByTool(call);
+    for (const planPath of written) {
       const created = !this.linkedPlanPaths.has(planPath);
       this.linkedPlanPaths.add(planPath);
       void this.onPlanFileLinked(planPath, created);
+    }
+    if (written.length === 0 && this.sessionId && this.toolIsCreatePlan(call)) {
+      void this.linkCreatePlanWithoutOutput(call, this.sessionId);
     }
   }
 
@@ -2840,7 +2987,30 @@ export class ChatController implements vscode.Disposable {
       return;
     }
     this.rememberActivePlan(uri);
-    void this.seedPlanTodosFromUri(uri);
+    this.planTodoSeed = this.seedPlanTodosFromUri(uri);
+  }
+
+  /** Apply Update TODOs calls saved in a restored transcript to the linked plan file. */
+  // AI-assisted: replay saved Update TODOs so the plan file matches completed tool calls
+  private async replayStoredTodoUpdates(sessionId: string): Promise<void> {
+    await this.planTodoSeed;
+    await this.recoverPlanUriForRestoredItems(sessionId);
+    if (this.sessionId !== sessionId) {
+      return;
+    }
+    for (const item of this.items) {
+      if (item.kind !== "tool" || item.status !== "completed") {
+        continue;
+      }
+      const parsed = parseTodosFromToolInput(item.input);
+      if (!parsed) {
+        continue;
+      }
+      await this.syncPlanTodoSnapshots(parsed.todos, parsed.merge, sessionId);
+      if (this.sessionId !== sessionId) {
+        return;
+      }
+    }
   }
 
   private async seedPlanTodosFromUri(uri: vscode.Uri): Promise<void> {
@@ -2856,6 +3026,7 @@ export class ChatController implements vscode.Disposable {
 
   private rememberActivePlan(uri: vscode.Uri): void {
     this.activePlanUri = uri.toString();
+    this.attachPlanUriToPlanItems(this.activePlanUri);
   }
 
   private resolvePlanUriForTodoSync(sessionId?: string | null): vscode.Uri | undefined {
@@ -2874,6 +3045,15 @@ export class ChatController implements vscode.Disposable {
         return vscode.Uri.file(this.resolveToolFilePath(chip.path));
       }
     }
+    for (let index = this.items.length - 1; index >= 0; index -= 1) {
+      const item = this.items[index];
+      if (item?.kind === "plan_link" && item.planUri) {
+        return vscode.Uri.parse(item.planUri);
+      }
+      if (item?.kind === "plan" && item.planUri) {
+        return vscode.Uri.parse(item.planUri);
+      }
+    }
     return undefined;
   }
 
@@ -2887,15 +3067,33 @@ export class ChatController implements vscode.Disposable {
     void this.syncPlanTodoSnapshots(parsed.todos, parsed.merge, sessionId);
   }
 
+  // AI-assisted: use the input saved on the tool card when the completion update omits it
   private tryApplyTodosFromTool(call: ToolCall | (ToolCallUpdate & { toolCallId: string })): void {
-    const parsed = parseTodosFromToolInput(call.rawInput);
+    const parsed =
+      parseTodosFromToolInput(call.rawInput) ?? parseTodosFromToolInput(this.storedToolForCall(call)?.input);
     if (!parsed) {
       return;
     }
     void this.syncPlanTodoSnapshots(parsed.todos, parsed.merge, this.sessionId);
   }
 
-  private async syncPlanTodoSnapshots(
+  private syncPlanTodoSnapshots(
+    snapshots: AcpTodoSnapshot[],
+    merge: boolean,
+    sessionId?: string | null,
+    options?: { showInChat?: boolean },
+  ): Promise<void> {
+    const run = this.planTodoSyncQueue
+      .then(() => this.applyPlanTodoSnapshots(snapshots, merge, sessionId, options))
+      .catch((error) => {
+        this.log.warn(`plan todo sync failed: ${errorMessage(error)}`);
+      });
+    this.planTodoSyncQueue = run;
+    return run;
+  }
+
+  // AI-assisted: write TODO updates to the plan file in the order they arrived
+  private async applyPlanTodoSnapshots(
     snapshots: AcpTodoSnapshot[],
     merge: boolean,
     sessionId?: string | null,
@@ -2935,17 +3133,27 @@ export class ChatController implements vscode.Disposable {
     return uri?.toString();
   }
 
+  private attachPlanUriToPlanItems(planUri: string): void {
+    let attached = false;
+    for (const item of this.items) {
+      if (item.kind === "plan") {
+        attached = true;
+        if (item.planUri !== planUri) {
+          this.patchItem(item.id, { planUri } as Partial<ChatItem>);
+        }
+      }
+    }
+    if (attached) {
+      this.removePlanLinksCoveredByCard(planUri);
+    }
+  }
+
   private enrichPlanItemsWithBoundUri(sessionId: string): void {
     const bound = lookupPlanUriForSession(this.context, sessionId);
     if (!bound) {
       return;
     }
-    const planUri = bound.toString();
-    for (const item of this.items) {
-      if (item.kind === "plan" && item.planUri !== planUri) {
-        this.patchItem(item.id, { planUri } as Partial<ChatItem>);
-      }
-    }
+    this.attachPlanUriToPlanItems(bound.toString());
   }
 
   private upsertPlanChatItem(todos: PlanTodo[]): void {
@@ -2962,6 +3170,9 @@ export class ChatController implements vscode.Disposable {
       const existing = this.itemById.get(this.planTranscriptItemId);
       if (existing?.kind === "plan") {
         this.patchItem(this.planTranscriptItemId, { entries, ...planPatch } as Partial<ChatItem>);
+        if (planPatch.planUri) {
+          this.removePlanLinksCoveredByCard(planPatch.planUri);
+        }
         return;
       }
     }
@@ -2969,6 +3180,9 @@ export class ChatController implements vscode.Disposable {
       if (item.kind === "plan") {
         this.planTranscriptItemId = item.id;
         this.patchItem(item.id, { entries, ...planPatch } as Partial<ChatItem>);
+        if (planPatch.planUri) {
+          this.removePlanLinksCoveredByCard(planPatch.planUri);
+        }
         return;
       }
     }
@@ -2981,6 +3195,19 @@ export class ChatController implements vscode.Disposable {
     };
     this.appendItem(planItem);
     this.planTranscriptItemId = planItem.id;
+    if (planItem.planUri) {
+      this.removePlanLinksCoveredByCard(planItem.planUri);
+    }
+  }
+
+  /** Drop a separate plan link card once the plan todo card can open the same file. */
+  // AI-assisted: avoid a duplicate plan link beside the plan card
+  private removePlanLinksCoveredByCard(planUri: string): void {
+    for (const item of [...this.items]) {
+      if (item.kind === "plan_link" && item.planUri === planUri) {
+        this.removeItem(item.id);
+      }
+    }
   }
 
   private applyPlan(entries: PlanEntry[] | undefined): void {
