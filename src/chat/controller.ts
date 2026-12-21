@@ -46,6 +46,7 @@ import type {
 } from "./protocol.ts";
 import {
   fastToggleSupported,
+  findAutoModelId,
   nonFastVariantAdvertised,
   resolveAdvertisedFastModel,
   withFastParam,
@@ -1164,7 +1165,8 @@ export class ChatController implements vscode.Disposable {
         this.activateCachedSession(target, cached, { warn: true });
         return;
       }
-      await this.createSession();
+      const preferredModel = await this.resolvePreferredModelForNewSession();
+      await this.createSession(preferredModel);
     }
   }
 
@@ -1399,18 +1401,19 @@ export class ChatController implements vscode.Disposable {
     if (!(await this.ensureReady())) {
       return;
     }
+    const preferredModel = await this.resolvePreferredModelForNewSession();
     if (this.sessionId) {
       this.syncCurrentTabMeta();
     }
     try {
-      await this.createSession();
+      await this.createSession(preferredModel);
       this.postState();
     } catch (error) {
       this.fail(`Could not create a session: ${errorMessage(error)}`);
     }
   }
 
-  private async createSession(): Promise<void> {
+  private async createSession(preferredModel?: string): Promise<void> {
     this.setSessionLoading("Creating session…");
     try {
       const client = this.client;
@@ -1436,21 +1439,96 @@ export class ChatController implements vscode.Disposable {
       this.patchSession();
       this.postState();
       this.captureActiveSessionSnapshot();
-      void this.applyConfiguredSessionDefaults();
+      await this.applyConfiguredSessionDefaults({ newSession: true, preferredModel });
     } finally {
       this.setSessionLoading(undefined);
     }
   }
 
+  // AI-assisted: inherit the active session model, else the last known session model, else Auto
+  private async resolvePreferredModelForNewSession(): Promise<string | undefined> {
+    if (this.sessionId && this.model.trim().length > 0) {
+      return this.model;
+    }
+    return this.lastKnownSessionModelId();
+  }
+
+  private async lastKnownSessionModelId(): Promise<string | undefined> {
+    const modelForSession = async (sessionId: string): Promise<string | undefined> => {
+      const meta = this.tabMeta.get(sessionId);
+      if (meta?.model) {
+        return meta.model;
+      }
+      const snapshot = await this.cachedSnapshotFor(sessionId);
+      return snapshot?.model;
+    };
+
+    const lastId = this.lastSessionId();
+    if (lastId) {
+      const model = await modelForSession(lastId);
+      if (model) {
+        return model;
+      }
+    }
+
+    let latest: SessionEntry | undefined;
+    for (const entry of this.sessions) {
+      if (!latest) {
+        latest = entry;
+        continue;
+      }
+      const entryMs = entry.updatedAt ? Date.parse(entry.updatedAt) : 0;
+      const latestMs = latest.updatedAt ? Date.parse(latest.updatedAt) : 0;
+      if (entryMs >= latestMs) {
+        latest = entry;
+      }
+    }
+    if (latest) {
+      const model = await modelForSession(latest.sessionId);
+      if (model) {
+        return model;
+      }
+    }
+
+    if (this.openTabIds.length > 0) {
+      const sessionId = this.openTabIds[this.openTabIds.length - 1]!;
+      return modelForSession(sessionId);
+    }
+
+    return undefined;
+  }
+
+  private advertisedModelId(modelId: string | undefined): string | undefined {
+    if (!modelId) {
+      return undefined;
+    }
+    return this.models.some((model) => model.modelId === modelId) ? modelId : undefined;
+  }
+
   /** Mode/model/Fast sync after session/new or load; safe to run in the background. */
-  private async applyConfiguredSessionDefaults(): Promise<void> {
+  private async applyConfiguredSessionDefaults(
+    options: { newSession?: boolean; preferredModel?: string } = {},
+  ): Promise<void> {
+    const sessionId = this.sessionId;
     try {
       const config = getConfig();
       if (config.mode !== this.mode && this.modes.some((mode) => mode.id === config.mode)) {
         await this.setMode(config.mode);
       }
+      if (this.sessionId !== sessionId) {
+        return;
+      }
       if (config.model && this.models.some((model) => model.modelId === config.model)) {
         await this.setModel(config.model);
+      } else if (options.newSession) {
+        const target =
+          this.advertisedModelId(options.preferredModel) ?? findAutoModelId(this.models);
+        if (target && target !== this.model) {
+          await this.setModel(target);
+        }
+      }
+      if (this.sessionId !== sessionId) {
+        return;
       }
       await this.ensureDefaultFastOff();
       this.patchSession();
@@ -2004,7 +2082,8 @@ export class ChatController implements vscode.Disposable {
     }
     if (!this.sessionId) {
       try {
-        await this.createSession();
+        const preferredModel = await this.resolvePreferredModelForNewSession();
+        await this.createSession(preferredModel);
       } catch (error) {
         this.fail(`Could not create a session: ${errorMessage(error)}`);
         return;

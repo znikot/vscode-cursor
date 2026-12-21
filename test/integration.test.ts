@@ -380,8 +380,18 @@ test("Cursor Agent chat end-to-end over ACP", async (t) => {
   });
 
   await t.test("starts a new session and clears the transcript", async () => {
+    const sessionBefore = latestSession(webview)?.sessionId;
+    webview.send({ type: "setModel", modelId: "gpt-5[fast=false]" });
+    await waitFor(() => latestSession(webview)?.model === "gpt-5[fast=false]", "previous session uses another model");
     webview.send({ type: "newSession" });
-    await waitFor(() => latestSession(webview)?.title === "New chat", "new session title");
+    await waitFor(
+      () => latestSession(webview)?.sessionId !== sessionBefore && latestSession(webview)?.title === "New chat",
+      "new session title",
+    );
+    await waitFor(
+      () => latestSession(webview)?.model === "gpt-5[fast=false]",
+      "new session inherits the current session model",
+    );
     assert.equal(allItems(webview).length, 0);
     assert.equal(state.workspaceState.size > 0, true);
   });

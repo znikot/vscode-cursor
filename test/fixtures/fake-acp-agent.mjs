@@ -123,7 +123,7 @@ const handler = {
         ],
       },
       models: {
-        currentModelId: "default[]",
+        currentModelId: "gpt-5[fast=false]",
         availableModels: [
           { modelId: "default[]", name: "Auto" },
           { modelId: "gpt-5[fast=false]", name: "gpt-5" },

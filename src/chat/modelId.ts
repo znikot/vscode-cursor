@@ -74,6 +74,21 @@ export function resolveAdvertisedFastModel(
   return undefined;
 }
 
+/** Advertised model that the picker shows as Auto (`default`, `default[]`, or `auto`). */
+// AI-assisted: identify the Auto model offered by cursor-agent for new sessions
+export function findAutoModelId(
+  available: { modelId: string; name?: string }[],
+): string | undefined {
+  const byName = available.find((model) => model.name?.trim().toLowerCase() === "auto");
+  if (byName) {
+    return byName.modelId;
+  }
+  return available.find((model) => {
+    const base = parseModelId(model.modelId).base.trim().toLowerCase();
+    return base === "default" || base === "auto";
+  })?.modelId;
+}
+
 export function fastToggleSupported(
   currentModelId: string,
   available: { modelId: string }[],
