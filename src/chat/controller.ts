@@ -70,7 +70,8 @@ import {
   agentOptionIdForGrant,
   augmentPermissionOptions,
   grantDecisionForChoice,
-  permissionGrantKey,
+  lookupPermissionGrant,
+  rememberPermissionGrantDecision,
   pickAllowOption,
   pickRejectOption,
   type PermissionGrantDecision,
@@ -2929,7 +2930,7 @@ export class ChatController implements vscode.Disposable {
   }
 
   private rememberPermissionGrant(request: RequestPermissionRequest, decision: PermissionGrantDecision): void {
-    this.permissionGrants.set(permissionGrantKey(request), decision);
+    rememberPermissionGrantDecision(this.permissionGrants, request, decision);
     void this.persistPermissionGrants();
   }
 
@@ -2956,7 +2957,7 @@ export class ChatController implements vscode.Disposable {
   }
 
   private storedPermissionResponse(request: RequestPermissionRequest): RequestPermissionResponse | undefined {
-    const stored = this.permissionGrants.get(permissionGrantKey(request));
+    const stored = lookupPermissionGrant(this.permissionGrants, request);
     if (stored === "allow") {
       const option = pickAllowOption(request.options);
       return option ? { outcome: { outcome: "selected", optionId: option.optionId } } : undefined;
