@@ -1,3 +1,5 @@
+@import "./mermaidChrome.css";
+
 /*
  * Styling follows VS Code's built-in chat UI (Copilot Chat): the same theme
  * variables, the same codicon icon font and the same flat, border-driven
@@ -1005,6 +1007,69 @@ button.link-btn:hover {
 
 .md a:hover {
   text-decoration: underline;
+}
+
+.md .katex-display {
+  margin: 0.75em 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+
+.md ul.contains-task-list {
+  list-style: none;
+  padding-left: 1.2em;
+}
+
+.md li.task-list-item {
+  list-style: none;
+}
+
+.md li.task-list-item input[type="checkbox"] {
+  margin: 0 0.45em 0 -1.25em;
+  vertical-align: middle;
+  pointer-events: none;
+}
+
+.md pre code.hljs {
+  display: block;
+  overflow-x: auto;
+}
+
+.md pre code.hljs .hljs-keyword,
+.md pre code.hljs .hljs-selector-tag,
+.md pre code.hljs .hljs-built_in {
+  color: var(--vscode-symbolIcon-keywordForeground, #c586c0);
+}
+
+.md pre code.hljs .hljs-string,
+.md pre code.hljs .hljs-regexp {
+  color: var(--vscode-symbolIcon-stringForeground, #ce9178);
+}
+
+.md pre code.hljs .hljs-number {
+  color: var(--vscode-symbolIcon-numberForeground, #b5cea8);
+}
+
+.md pre code.hljs .hljs-title,
+.md pre code.hljs .hljs-title.function_,
+.md pre code.hljs .hljs-function .hljs-title {
+  color: var(--vscode-symbolIcon-functionForeground, #dcdcaa);
+}
+
+.md pre code.hljs .hljs-type,
+.md pre code.hljs .hljs-class .hljs-title {
+  color: var(--vscode-symbolIcon-classForeground, #4ec9b0);
+}
+
+.md pre code.hljs .hljs-comment,
+.md pre code.hljs .hljs-quote {
+  color: var(--vscode-symbolIcon-namespaceForeground, #6a9955);
+}
+
+.md pre code.hljs .hljs-attr,
+.md pre code.hljs .hljs-attribute,
+.md pre code.hljs .hljs-name {
+  color: var(--vscode-symbolIcon-propertyForeground, #9cdcfe);
 }
 
 .md .streaming::after {

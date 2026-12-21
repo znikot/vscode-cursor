@@ -15,6 +15,7 @@ function nonce(): string {
 export function renderChatHtml(webview: vscode.Webview, extensionUri: vscode.Uri): string {
   const scriptUri = webview.asWebviewUri(vscode.Uri.joinPath(extensionUri, "dist", "webview.js"));
   const styleUri = webview.asWebviewUri(vscode.Uri.joinPath(extensionUri, "dist", "webview.css"));
+  const katexStyleUri = webview.asWebviewUri(vscode.Uri.joinPath(extensionUri, "dist", "katex.min.css"));
   const fontUri = webview.asWebviewUri(vscode.Uri.joinPath(extensionUri, "dist", "codicon.ttf"));
   const iconThemeCss = fileIconThemeStyle((uri) => webview.asWebviewUri(uri).toString());
   const cspNonce = nonce();
@@ -24,6 +25,7 @@ export function renderChatHtml(webview: vscode.Webview, extensionUri: vscode.Uri
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src ${webview.cspSource} https: data:; style-src ${webview.cspSource} 'unsafe-inline'; script-src 'nonce-${cspNonce}'; font-src ${webview.cspSource};" />
+  <link rel="stylesheet" href="${katexStyleUri}" />
   <link rel="stylesheet" href="${styleUri}" />
   <style>
     @font-face {

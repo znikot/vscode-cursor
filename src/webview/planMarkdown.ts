@@ -1,22 +1,36 @@
-import { finalizeMarkdownHtml, parseMarkdownHtml } from "./markdown.ts";
+import { finalizeMarkdownHtml, parseMarkdownHtml, type MarkdownRenderOptions } from "./markdown.ts";
 import { extractMathToPlaceholders, restoreMathPlaceholders } from "./markdownMath.ts";
 import { linkifyMentions } from "./linkifyMentions.ts";
+import { rewriteWorkspaceFileLinksInHtml } from "./markdownFileLinks.ts";
 import { highlightCodeForPath } from "./highlight.ts";
 import { planMermaidInitializeConfig } from "./planMermaidConfig.ts";
 import { enhanceMermaidDiagrams } from "./planMermaidChrome.ts";
 
 const PLAN_MARKDOWN_OPTIONS = { allowTaskListInputs: true } as const;
 
-export function renderPlanMarkdownHtml(text: string): string {
+export type RichMarkdownOptions = MarkdownRenderOptions & {
+  /** When false, keep ```mermaid fences as code (e.g. while assistant text is still streaming). */
+  mermaidTransform?: boolean;
+};
+
+export function renderRichMarkdownHtml(text: string, options?: RichMarkdownOptions): string {
+  const mermaidTransform = options?.mermaidTransform !== false;
   const { text: source, renders } = extractMathToPlaceholders(linkifyMentions(text));
   let html = parseMarkdownHtml(source);
   if (renders.length > 0) {
     html = restoreMathPlaceholders(html, renders);
   }
-  html = finalizeMarkdownHtml(html, PLAN_MARKDOWN_OPTIONS);
-  html = transformMermaidInHtml(html);
+  html = finalizeMarkdownHtml(html, options);
+  html = rewriteWorkspaceFileLinksInHtml(html);
+  if (mermaidTransform) {
+    html = transformMermaidInHtml(html);
+  }
   html = highlightMarkdownCodeInHtml(html);
   return html;
+}
+
+export function renderPlanMarkdownHtml(text: string): string {
+  return renderRichMarkdownHtml(text, PLAN_MARKDOWN_OPTIONS);
 }
 
 /** Syntax-highlight fenced code blocks (except mermaid, handled separately). */

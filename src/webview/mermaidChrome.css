@@ -1,0 +1,183 @@
+/* Toolbar icons (chat webview only ships a subset of codicon :before rules). */
+.codicon-screen-full:before { content: "\eb4c"; }
+.codicon-screen-normal:before { content: "\eb4d"; }
+.codicon-move:before { content: "\eb22"; }
+
+.mermaid-shell {
+  margin: 12px 0;
+  border: 1px solid var(--vscode-panel-border);
+  border-radius: 6px;
+  background: var(--vscode-editor-background);
+}
+
+.mermaid-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 2px;
+  padding: 4px 6px;
+  border-bottom: 1px solid var(--vscode-panel-border);
+  opacity: 0.85;
+}
+
+.mermaid-shell:hover .mermaid-toolbar {
+  opacity: 1;
+}
+
+.mermaid-tool-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--vscode-icon-foreground);
+  cursor: pointer;
+}
+
+.mermaid-tool-btn:hover {
+  background: var(--vscode-toolbar-hoverBackground);
+}
+
+.mermaid-tool-btn.active {
+  background: var(--vscode-toolbar-hoverBackground);
+  color: var(--vscode-focusBorder);
+}
+
+.mermaid-zoom-label {
+  min-width: 3.2em;
+  text-align: center;
+  font-size: 11px;
+  color: var(--vscode-descriptionForeground);
+  user-select: none;
+}
+
+.mermaid-viewport {
+  display: block;
+  overflow: hidden;
+  max-height: min(520px, 70vh);
+  min-height: min(360px, 55vh);
+  padding: 8px 12px 12px;
+  overscroll-behavior: auto;
+}
+
+.mermaid-viewport.mermaid-scrollable {
+  overflow: auto;
+}
+
+.mermaid-viewport.mermaid-pan-active {
+  cursor: grab;
+}
+
+.mermaid-viewport.mermaid-pan-active:active {
+  cursor: grabbing;
+}
+
+.mermaid-zoom-canvas {
+  display: block;
+  box-sizing: content-box;
+  overflow: visible;
+  flex-shrink: 0;
+}
+
+.mermaid-zoom-inner {
+  display: block;
+  overflow: visible;
+  box-sizing: border-box;
+}
+
+.mermaid-shell .mermaid {
+  text-align: center;
+  overflow: visible;
+}
+
+.mermaid-shell .mermaid svg {
+  display: block;
+  max-width: none;
+}
+
+.mermaid-error {
+  color: var(--vscode-errorForeground);
+  font-size: 12px;
+  white-space: pre-wrap;
+  font-family: var(--vscode-editor-font-family);
+}
+
+.mermaid-fullscreen {
+  position: fixed;
+  inset: 0;
+  z-index: 100000;
+  display: flex;
+  flex-direction: column;
+  background: var(--vscode-editor-background);
+  pointer-events: auto;
+}
+
+.mermaid-fullscreen.hidden {
+  display: none;
+}
+
+.mermaid-fs-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--vscode-panel-border);
+  flex-shrink: 0;
+}
+
+.mermaid-fs-title {
+  font-weight: 600;
+  font-size: 13px;
+}
+
+.mermaid-fs-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.mermaid-fs-stage {
+  flex: 1;
+  min-height: 0;
+  display: block;
+  overflow: hidden;
+  padding: 16px;
+}
+
+.mermaid-fs-stage.mermaid-scrollable {
+  overflow: auto;
+}
+
+.mermaid-fs-stage.mermaid-pan-active {
+  cursor: grab;
+}
+
+.mermaid-fs-stage.mermaid-pan-active:active {
+  cursor: grabbing;
+}
+
+.mermaid-fs-canvas {
+  display: block;
+  box-sizing: content-box;
+  overflow: visible;
+  flex-shrink: 0;
+}
+
+.mermaid-fs-inner {
+  display: block;
+  overflow: visible;
+  box-sizing: border-box;
+}
+
+.mermaid-fullscreen .mermaid {
+  overflow: visible;
+}
+
+.mermaid-fullscreen .mermaid svg {
+  display: block;
+  max-width: none;
+}

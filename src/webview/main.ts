@@ -27,12 +27,13 @@ import {
   toolSummaryHint,
 } from "./toolPresentation";
 import { escapeHtml, icon, scrollIntoViewIfSupported } from "./domUtils.ts";
+import { parseMarkdownFileLinkHref } from "./markdownFileLinks.ts";
 import { openImagePreview } from "./imagePreview.ts";
 import {
   clearAllAssistantMarkdownThrottles,
   clearAssistantMarkdownThrottle,
   renderAssistantMarkdown,
-} from "./markdown.ts";
+} from "./assistantMarkdown.ts";
 import { planTodoStatusIconHtml } from "./planTodoStatus.ts";
 import { createTranscriptAutoScroll } from "./transcriptScroll.ts";
 import { thinkToolSummaryLabel, thinkingSummaryLabel, thoughtBlockOpen } from "./thinkingPresentation";
@@ -2417,23 +2418,21 @@ transcript.addEventListener("click", (event) => {
   const anchor = target.closest<HTMLAnchorElement>("a[href]");
   if (anchor) {
     event.preventDefault();
-    const href = anchor.getAttribute("href") ?? "";
-    if (href.startsWith("#file=")) {
-      const params = new URLSearchParams(href.slice("#file=".length));
-      const file = params.get("file");
-      if (file) {
-        const line = params.get("line");
-        const endLine = params.get("endLine");
-        post({
-          type: "openFile",
-          path: file,
-          ...(line ? { line: Number(line) } : {}),
-          ...(endLine ? { endLine: Number(endLine) } : {}),
-        });
-      }
+    event.stopPropagation();
+    const rawHref = anchor.getAttribute("href") ?? "";
+    const fileTarget = parseMarkdownFileLinkHref(rawHref);
+    if (fileTarget) {
+      post({
+        type: "openFile",
+        path: fileTarget.path,
+        ...(fileTarget.line ? { line: fileTarget.line } : {}),
+        ...(fileTarget.endLine ? { endLine: fileTarget.endLine } : {}),
+      });
       return;
     }
-    post({ type: "openLink", href: anchor.href });
+    if (/^https?:\/\//i.test(rawHref) || /^https?:\/\//i.test(anchor.href)) {
+      post({ type: "openLink", href: anchor.href });
+    }
   }
 });
 

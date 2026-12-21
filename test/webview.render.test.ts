@@ -431,6 +431,30 @@ test("links @file mentions to the editor, but not inside code", async () => {
   });
 });
 
+test("markdown file links open in the editor", async () => {
+  host({
+    type: "item.add",
+    item: {
+      kind: "assistant",
+      id: "a-file-link",
+      text: "See [emit](internal/notify/emit.go) for details.",
+      streaming: false,
+      at: 7,
+    },
+  });
+  await tick();
+
+  const link = document.querySelector<HTMLAnchorElement>(
+    '.item[data-id="a-file-link"] a[href^="#file="]',
+  );
+  assert.ok(link, "relative file path should rewrite to #file= link");
+  link!.click();
+  assert.deepEqual(posted.at(-1), {
+    type: "openFile",
+    path: "internal/notify/emit.go",
+  });
+});
+
 test("context chip click opens the file range in the editor", async () => {
   host({
     type: "contexts",

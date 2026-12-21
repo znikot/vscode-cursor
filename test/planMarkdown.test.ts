@@ -20,6 +20,17 @@ test("transformMermaidInHtml extracts mermaid code blocks", async () => {
   assert.ok(html.includes("A --&gt; B") || html.includes("A --> B"), "mermaid source preserved");
 });
 
+test("renderRichMarkdownHtml skips mermaid transform while streaming", async () => {
+  installDom();
+
+  const { renderRichMarkdownHtml } = await import("../src/webview/planMarkdown.ts");
+  const html = renderRichMarkdownHtml("```mermaid\nflowchart LR\n  A --> B\n```", {
+    mermaidTransform: false,
+  });
+  assert.ok(html.includes("language-mermaid"), "streaming keeps fenced mermaid source");
+  assert.ok(!html.includes('class="mermaid"'), "no mermaid host div while streaming");
+});
+
 test("renderPlanMarkdownHtml renders display and inline math", async () => {
   installDom();
 
