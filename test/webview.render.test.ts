@@ -399,7 +399,64 @@ test("@ file mentions mix with text in the composer and send separately from the
     type: "send",
     text: "again",
     mentions: [{ id: "m3", kind: "file", label: "b.ts", detail: "src/b.ts", path: "/ws/src/b.ts" }],
+    parts: [
+      { type: "text", text: "again " },
+      {
+        type: "mention",
+        mention: { kind: "file", label: "b.ts", detail: "src/b.ts", path: "/ws/src/b.ts" },
+      },
+    ],
   });
+});
+
+// AI-assisted: sent @ files stay inline with the user text instead of stacking on the bubble top
+test("user bubble keeps @ file chips in the original composer order", async () => {
+  host({
+    type: "item.add",
+    item: {
+      kind: "user",
+      id: "u-inline",
+      text: "check please",
+      contexts: [{ kind: "selection", label: "sel.ts:1-2", detail: "src/sel.ts:1-2" }],
+      parts: [
+        { type: "text", text: "check " },
+        { type: "mention", mention: { kind: "file", label: "b.ts", detail: "src/b.ts", path: "/ws/src/b.ts" } },
+        { type: "text", text: " please" },
+      ],
+      at: 20,
+    },
+  });
+  await tick();
+
+  const bubble = document.querySelector('.item-user[data-id="u-inline"] .bubble');
+  assert.ok(bubble, "user bubble should render");
+  const topChips = bubble!.querySelectorAll(":scope > .msg-contexts .ctx-chip");
+  assert.equal(topChips.length, 1, "attach-bar chips stay at the bubble top");
+  assert.match(topChips[0]!.textContent ?? "", /sel\.ts/);
+
+  const body = bubble!.querySelector(".user-text")!;
+  const inline = body.querySelector(".msg-inline-chip");
+  assert.ok(inline, "inline mention chip should render inside the message text");
+  assert.equal(body.querySelector(".msg-contexts"), null);
+  const order = [...body.childNodes].map((node) =>
+    node.nodeType === dom.window.Node.TEXT_NODE
+      ? node.textContent
+      : (node as HTMLElement).classList.contains("msg-inline-chip")
+        ? "chip"
+        : node.nodeName,
+  );
+  assert.deepEqual(order, ["check ", "chip", " please"]);
+  assert.match(inline!.textContent ?? "", /src\/b\.ts/);
+
+  const css = await import("node:fs/promises").then((fs) =>
+    fs.readFile(path.join(process.cwd(), "src", "webview", "style.css"), "utf8"),
+  );
+  const chipRule = /(?:^|\n)\.ctx-chip\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
+  assert.match(chipRule, /height:\s*18px/);
+  assert.match(chipRule, /font-size:\s*12px/);
+  const tokenRule = /\.composer-editable \.composer-token\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
+  assert.match(tokenRule, /height:\s*18px/);
+  assert.match(tokenRule, /max-height:\s*18px/);
 });
 
 test("busy state shows stop but keeps send for follow-up prompts", async () => {

@@ -1,5 +1,5 @@
 /** Message contract between the extension host and the chat webview. */
-import type { ChatItem, ContextChip } from "./items.ts";
+import type { ChatItem, ContextChip, UserMessagePart } from "./items.ts";
 
 export interface SessionSummary {
   sessionId: string | null;
@@ -146,7 +146,7 @@ export interface FileSearchEntry {
 
 export type WebviewMessage =
   | { type: "ready" }
-  | { type: "send"; text: string; mentions?: ContextChip[] }
+  | { type: "send"; text: string; mentions?: ContextChip[]; parts?: UserMessagePart[] }
   | { type: "cancel" }
   | { type: "newSession" }
   | { type: "loadSession"; sessionId: string; forceReload?: boolean }

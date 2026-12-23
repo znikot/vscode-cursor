@@ -32,8 +32,10 @@ import {
   type ThinkingItem,
   type ToolDiff,
   type UserItem,
+  sanitizeUserMessageParts,
   userMessageAttachments,
 } from "./items.ts";
+
 import type {
   FileSearchEntry,
   HostMessage,
@@ -2208,7 +2210,7 @@ export class ChatController implements vscode.Disposable {
 
   /* ------------------------------- prompt ------------------------------- */
 
-  async send(text: string, inlineMentions: ContextChip[] = []): Promise<void> {
+  async send(text: string, inlineMentions: ContextChip[] = [], rawParts?: unknown): Promise<void> {
     const prompt = text.trim();
     if (prompt.length === 0 && inlineMentions.length === 0 && this.contexts.length === 0) {
       return;
@@ -2242,12 +2244,16 @@ export class ChatController implements vscode.Disposable {
     this.post({ type: "contexts", contexts: this.contexts });
     this.captureActiveSessionSnapshot();
     const chips = [...attachmentChips, ...inlineMentions];
+    // AI-assisted: keep attach-bar chips on the bubble top and inline @ files in composer order
+    const parts = sanitizeUserMessageParts(rawParts);
+    const displayChips = parts ? attachmentChips : chips;
 
     const userItem: UserItem = {
       kind: "user",
       id: nextItemId("user"),
       text: prompt,
-      contexts: userMessageAttachments(chips),
+      contexts: userMessageAttachments(displayChips),
+      ...(parts ? { parts } : {}),
       at: Date.now(),
     };
     this.appendItem(userItem);
@@ -3700,7 +3706,7 @@ export class ChatController implements vscode.Disposable {
       case "ready":
         break;
       case "send":
-        void this.send(message.text, message.mentions ?? []);
+        void this.send(message.text, message.mentions ?? [], message.parts);
         break;
       case "cancel":
         void this.cancel();

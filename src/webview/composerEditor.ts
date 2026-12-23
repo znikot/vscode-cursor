@@ -13,6 +13,10 @@ export interface SerializedComposer {
   mentions: ContextChip[];
 }
 
+export type ComposerLayoutPart =
+  | { type: "text"; text: string }
+  | { type: "mention"; chip: ContextChip };
+
 function isToken(node: Node): node is HTMLElement {
   return node instanceof HTMLElement && node.classList.contains(COMPOSER_TOKEN_CLASS);
 }
@@ -264,6 +268,63 @@ export function serializeComposer(root: HTMLElement): SerializedComposer {
   }
 
   return { text: parts.join("").replace(/\n{3,}/g, "\n\n").trim(), mentions };
+}
+
+function appendLayoutText(parts: ComposerLayoutPart[], chunk: string): void {
+  if (chunk.length === 0) {
+    return;
+  }
+  const last = parts[parts.length - 1];
+  if (last?.type === "text") {
+    last.text += chunk;
+    return;
+  }
+  parts.push({ type: "text", text: chunk });
+}
+
+function walkComposerLayout(node: Node, parts: ComposerLayoutPart[]): void {
+  if (node.nodeType === Node.TEXT_NODE) {
+    appendLayoutText(parts, normalizedText(node.textContent ?? ""));
+    return;
+  }
+  if (node.nodeName === "BR") {
+    appendLayoutText(parts, "\n");
+    return;
+  }
+  if (isToken(node)) {
+    const chip = chipFromToken(node);
+    if (chip) {
+      parts.push({ type: "mention", chip });
+    }
+    return;
+  }
+  for (const child of node.childNodes) {
+    walkComposerLayout(child, parts);
+  }
+}
+
+/** Composer text and inline chips in reading order, for the sent user bubble. */
+// AI-assisted: serialize @ file chips at their original positions
+export function serializeComposerLayout(root: HTMLElement): ComposerLayoutPart[] {
+  const parts: ComposerLayoutPart[] = [];
+  for (const child of root.childNodes) {
+    walkComposerLayout(child, parts);
+  }
+  const first = parts[0];
+  if (first?.type === "text") {
+    first.text = first.text.replace(/^\s+/, "");
+    if (first.text.length === 0) {
+      parts.shift();
+    }
+  }
+  const last = parts[parts.length - 1];
+  if (last?.type === "text") {
+    last.text = last.text.replace(/\s+$/, "");
+    if (last.text.length === 0) {
+      parts.pop();
+    }
+  }
+  return parts;
 }
 
 export function clearComposer(root: HTMLElement): void {

@@ -45,11 +45,89 @@ export function userMessageAttachments(chips: ContextChip[]): UserMessageAttachm
   }));
 }
 
+/** Composer order of typed text and inline `@` file chips, preserved on the user bubble. */
+export type UserMessagePart =
+  | { type: "text"; text: string }
+  | { type: "mention"; mention: UserMessageAttachment };
+
+const USER_MESSAGE_PART_LIMIT = 200;
+const USER_MESSAGE_TEXT_LIMIT = 100_000;
+const CONTEXT_KINDS = new Set<ContextChip["kind"]>(["selection", "file", "diagnostics", "image"]);
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null;
+}
+
+function sanitizeUserMessageAttachment(raw: unknown): UserMessageAttachment | undefined {
+  if (!isRecord(raw)) {
+    return undefined;
+  }
+  const label = typeof raw.label === "string" ? raw.label.trim() : "";
+  if (label.length === 0) {
+    return undefined;
+  }
+  const kind = CONTEXT_KINDS.has(raw.kind as ContextChip["kind"])
+    ? (raw.kind as ContextChip["kind"])
+    : "file";
+  const range =
+    isRecord(raw.range) && typeof raw.range.start === "number" && typeof raw.range.end === "number"
+      ? { start: raw.range.start, end: raw.range.end }
+      : undefined;
+  return {
+    kind,
+    label,
+    ...(typeof raw.detail === "string" && raw.detail.length > 0 ? { detail: raw.detail } : {}),
+    ...(typeof raw.path === "string" && raw.path.length > 0 ? { path: raw.path } : {}),
+    ...(range ? { range } : {}),
+    ...(typeof raw.mimeType === "string" && raw.mimeType.length > 0 ? { mimeType: raw.mimeType } : {}),
+    ...(typeof raw.text === "string" && raw.text.length > 0 ? { text: raw.text } : {}),
+  };
+}
+
+/**
+ * Keep only well-formed composer parts that still contain at least one inline mention.
+ * Returns undefined when the bubble should fall back to plain text plus top chips.
+ */
+// AI-assisted: preserve inline @ file chip order on the sent user message
+export function sanitizeUserMessageParts(raw: unknown): UserMessagePart[] | undefined {
+  if (!Array.isArray(raw) || raw.length === 0) {
+    return undefined;
+  }
+  const parts: UserMessagePart[] = [];
+  for (const entry of raw.slice(0, USER_MESSAGE_PART_LIMIT)) {
+    if (!isRecord(entry)) {
+      continue;
+    }
+    if (entry.type === "text" && typeof entry.text === "string") {
+      const text = entry.text.replaceAll("\u200b", "").slice(0, USER_MESSAGE_TEXT_LIMIT);
+      if (text.length === 0) {
+        continue;
+      }
+      const last = parts[parts.length - 1];
+      if (last?.type === "text") {
+        last.text = `${last.text}${text}`.slice(0, USER_MESSAGE_TEXT_LIMIT);
+      } else {
+        parts.push({ type: "text", text });
+      }
+      continue;
+    }
+    if (entry.type === "mention") {
+      const mention = sanitizeUserMessageAttachment(entry.mention);
+      if (mention) {
+        parts.push({ type: "mention", mention });
+      }
+    }
+  }
+  return parts.some((part) => part.type === "mention") ? parts : undefined;
+}
+
 export interface UserItem {
   kind: "user";
   id: string;
   text: string;
   contexts: UserMessageAttachment[];
+  /** Inline composer layout. When set, `@` file chips stay in this order instead of the bubble top. */
+  parts?: UserMessagePart[];
   at: number;
 }
 

@@ -1,4 +1,11 @@
-import type { ChatItem, ContextChip, ToolItem, UserMessageAttachment } from "../chat/items.ts";
+import type {
+  ChatItem,
+  ContextChip,
+  ToolItem,
+  UserItem,
+  UserMessageAttachment,
+  UserMessagePart,
+} from "../chat/items.ts";
 import { TRANSCRIPT_UI_CHUNK_THRESHOLD, TRANSCRIPT_UI_SCROLL_LOAD_PX } from "../chat/transcriptUiConstants.ts";
 import type {
   FileSearchEntry,
@@ -54,6 +61,7 @@ import {
   replaceTextRange,
   resizeComposer,
   serializeComposer,
+  serializeComposerLayout,
   syncComposerEmptyState,
 } from "./composerEditor";
 
@@ -932,7 +940,7 @@ function renderItem(item: ChatItem): HTMLElement {
       }
       const textEl = document.createElement("div");
       textEl.className = "user-text";
-      textEl.textContent = item.text;
+      fillUserMessageText(textEl, item);
       bubble.appendChild(textEl);
       element.appendChild(bubble);
       break;
@@ -1167,7 +1175,7 @@ function flushPendingDeltaRenders(): void {
     } else if (item.kind === "user") {
       const body = element.querySelector<HTMLElement>(".user-text");
       if (body) {
-        body.textContent = item.text;
+        fillUserMessageText(body, item);
         transcriptAutoScroll.followItemScroll(element);
       }
     }
@@ -1767,6 +1775,43 @@ function renderComposerPicker(
   });
 }
 
+function attachmentFromChip(chip: ContextChip): UserMessageAttachment {
+  return {
+    kind: chip.kind,
+    label: chip.label,
+    ...(chip.detail ? { detail: chip.detail } : {}),
+    ...(chip.path ? { path: chip.path } : {}),
+    ...(chip.range ? { range: chip.range } : {}),
+    ...(chip.mimeType ? { mimeType: chip.mimeType } : {}),
+    ...(chip.text ? { text: chip.text } : {}),
+  };
+}
+
+function composerLayoutToParts(root: HTMLElement): UserMessagePart[] {
+  return serializeComposerLayout(root).map((part) =>
+    part.type === "text" ? part : { type: "mention", mention: attachmentFromChip(part.chip) },
+  );
+}
+
+/** Render user-bubble text, keeping inline `@` file chips in composer order. */
+// AI-assisted: do not flatten inline mentions to the top of the user bubble
+function fillUserMessageText(textEl: HTMLElement, item: UserItem): void {
+  textEl.textContent = "";
+  if (!item.parts || item.parts.length === 0) {
+    textEl.textContent = item.text;
+    return;
+  }
+  for (const part of item.parts) {
+    if (part.type === "text") {
+      textEl.appendChild(document.createTextNode(part.text));
+      continue;
+    }
+    const chip = createCtxChipElement(userAttachmentToChip(part.mention));
+    chip.classList.add("msg-inline-chip");
+    textEl.appendChild(chip);
+  }
+}
+
 function userAttachmentToChip(attachment: UserMessageAttachment): ContextChip {
   const kind = attachment.kind ?? "file";
   return {
@@ -2016,7 +2061,13 @@ sendButton.addEventListener("click", () => {
   if (text.length === 0 && mentions.length === 0) {
     return;
   }
-  post({ type: "send", text, ...(mentions.length > 0 ? { mentions } : {}) });
+  const parts = mentions.length > 0 ? composerLayoutToParts(input) : [];
+  post({
+    type: "send",
+    text,
+    ...(mentions.length > 0 ? { mentions } : {}),
+    ...(parts.length > 0 ? { parts } : {}),
+  });
   enterUserMessageLiveTail();
   clearComposer(input);
   if (session?.sessionId) {

@@ -17,6 +17,7 @@ const {
   isComposerRedoKey,
   isComposerUndoKey,
   placeCaretAfter,
+  serializeComposerLayout,
 } = await import("../src/webview/composerEditor.ts");
 
 const root = dom.window.document.querySelector("#root")!;
@@ -66,4 +67,28 @@ test("insertMentionToken leaves the caret inside the trailing spacer text node",
   const selection = dom.window.getSelection()!;
   assert.equal(selection.anchorNode, spacer);
   assert.equal(selection.anchorOffset, (spacer as Text).length);
+});
+
+// AI-assisted: layout keeps @ file chips between the surrounding text
+test("serializeComposerLayout keeps inline chips in reading order", () => {
+  root.textContent = "";
+  root.appendChild(dom.window.document.createTextNode("check "));
+  const token = dom.window.document.createElement("span");
+  token.className = COMPOSER_TOKEN_CLASS;
+  token.dataset.mentionId = "m1";
+  token.dataset.kind = "file";
+  token.dataset.label = "b.ts";
+  token.dataset.detail = "src/b.ts";
+  token.dataset.path = "/ws/src/b.ts";
+  root.appendChild(token);
+  root.appendChild(dom.window.document.createTextNode(" \u200bplease"));
+
+  assert.deepEqual(serializeComposerLayout(root as HTMLElement), [
+    { type: "text", text: "check " },
+    {
+      type: "mention",
+      chip: { id: "m1", kind: "file", label: "b.ts", detail: "src/b.ts", path: "/ws/src/b.ts" },
+    },
+    { type: "text", text: " please" },
+  ]);
 });
