@@ -1030,3 +1030,62 @@ test("idle home hides the composer and shows usage with recent sessions", async 
   document.querySelector<HTMLButtonElement>("#sessionHomeSettings")!.click();
   assert.deepEqual(posted.at(-1), { type: "openSettings" });
 });
+
+// AI-assisted: long titles in the history and plan dropdowns keep the full text available on hover
+test("history and plan dropdown rows expose the full title on hover", async () => {
+  const longSessionTitle =
+    "对研发岗指标进行调整，去掉“任务逾期率”这个指标，并且将这个指标的分值分摊到其它指标。分摊的时候，质量类的指标占比重一些。";
+  const longPlanTitle = '计划标题 "很长" <需要> 完整显示在悬停提示里，并且不能撑开下拉列表的宽度';
+
+  host({
+    type: "state",
+    state: {
+      session: emptySession,
+      busy: false,
+      contexts: [],
+      sessions: [{ sessionId: "session-long", title: longSessionTitle }],
+      connecting: false,
+      compactChat: false,
+      openTabs: [],
+      items: [],
+    },
+  });
+  await tick();
+
+  const historyRows = [...document.querySelectorAll<HTMLElement>("#sessionMenu .menu-row")];
+  const historyRow = historyRows.find((row) => row.textContent === longSessionTitle);
+  assert.ok(historyRow, "history dropdown lists the long session title");
+  assert.equal(historyRow.title, longSessionTitle, "history row tooltip is the full title");
+
+  const homeTitle = [...document.querySelectorAll<HTMLElement>("#sessionHomeRecentList .session-home-list-title")].find(
+    (title) => title.textContent === longSessionTitle,
+  );
+  assert.ok(homeTitle, "idle home history lists the long session title");
+  assert.equal(homeTitle.title, longSessionTitle, "idle home title tooltip is the full title");
+
+  document.querySelector<HTMLButtonElement>("#plansButton")!.click();
+  host({
+    type: "planCatalog",
+    catalog: {
+      recent: [{ uri: "file:///plans/long.plan.md", name: longPlanTitle, mtimeMs: 1, scope: "workspace" }],
+    },
+  });
+  await tick();
+
+  const planTitle = document.querySelector<HTMLElement>("#planMenu .plan-menu-row-title");
+  assert.ok(planTitle, "plan dropdown lists the plan title");
+  assert.equal(planTitle.textContent, longPlanTitle);
+  assert.equal(planTitle.getAttribute("title"), longPlanTitle, "plan title tooltip is the full title");
+
+  const css = await import("node:fs/promises").then((fs) =>
+    fs.readFile(path.join(process.cwd(), "src", "webview", "style.css"), "utf8"),
+  );
+  const sessionMenuRule = /#sessionMenu\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
+  assert.match(sessionMenuRule, /max-width:\s*min\(320px,\s*calc\(100vw - 12px\)\)/);
+  assert.match(sessionMenuRule, /overflow-x:\s*hidden/);
+  const planMenuRule = /\.menu\.plan-menu\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
+  assert.match(planMenuRule, /max-width:\s*min\(320px,\s*92vw\)/);
+  const planTitleRule = /\.plan-menu-row-title\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
+  assert.match(planTitleRule, /text-overflow:\s*ellipsis/);
+  assert.match(planTitleRule, /white-space:\s*nowrap/);
+});

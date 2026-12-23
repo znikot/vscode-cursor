@@ -169,6 +169,19 @@ body {
   left: auto;
 }
 
+/* AI-assisted: keep the session history dropdown within the panel when a title is long */
+#sessionMenu {
+  max-width: min(320px, calc(100vw - 12px));
+  overflow-x: hidden;
+  box-sizing: border-box;
+}
+
+#sessionMenu .menu-row {
+  box-sizing: border-box;
+  max-width: 100%;
+  min-width: 0;
+}
+
 .session-tabs {
   flex: 1;
   min-width: 0;
@@ -1671,7 +1684,11 @@ details.tool > summary::-webkit-details-marker {
   gap: 1px;
 }
 
+/* AI-assisted: truncate long plan titles inside the bounded plan dropdown */
 .plan-menu-row-title {
+  display: block;
+  max-width: 100%;
+  min-width: 0;
   font-size: 12px;
   overflow: hidden;
   text-overflow: ellipsis;

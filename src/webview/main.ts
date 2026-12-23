@@ -460,9 +460,10 @@ function createSessionHomeListRow(options: {
   if (options.action) {
     row.dataset.action = options.action;
   }
+  // AI-assisted: expose the full history title on hover when the idle-home row is truncated
   row.innerHTML = `<span class="session-home-list-icon codicon codicon-${options.icon}" aria-hidden="true"></span>
     <span class="session-home-list-text">
-      <span class="session-home-list-title">${escapeHtml(options.title)}</span>
+      <span class="session-home-list-title" title="${escapeHtml(options.title)}">${escapeHtml(options.title)}</span>
       ${options.subtitle ? `<span class="session-home-list-sub">${escapeHtml(options.subtitle)}</span>` : ""}
     </span>
     <span class="session-home-list-chevron codicon codicon-chevron-right" aria-hidden="true"></span>`;
@@ -561,7 +562,8 @@ function renderPlanMenu(): void {
     const text = document.createElement("div");
     text.className = "plan-menu-row-text";
     const subtitle = entry.scope === "workspace" ? "工作区" : "用户目录";
-    text.innerHTML = `<span class="plan-menu-row-title">${escapeHtml(entry.name)}</span><span class="plan-menu-row-sub">${escapeHtml(subtitle)}</span>`;
+    // AI-assisted: expose the full plan title on hover when the row is truncated
+    text.innerHTML = `<span class="plan-menu-row-title" title="${escapeHtml(entry.name)}">${escapeHtml(entry.name)}</span><span class="plan-menu-row-sub">${escapeHtml(subtitle)}</span>`;
 
     const actions = document.createElement("div");
     actions.className = "plan-menu-row-actions";
@@ -1960,7 +1962,8 @@ function renderSessions(sessions: { sessionId: string; title: string; updatedAt?
       row.classList.add("current");
     }
     row.textContent = entry.title;
-    row.title = entry.sessionId;
+    // AI-assisted: show the full session title on hover when the row is truncated
+    row.title = entry.title;
     row.addEventListener("click", () => {
       post({ type: "loadSession", sessionId: entry.sessionId, forceReload: true });
       sessionMenu.classList.add("hidden");
