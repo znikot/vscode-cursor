@@ -231,12 +231,21 @@ export function createVscodeStub(state: StubState): any {
       },
     },
     openTextDocument: async (arg: any) => {
+      const makeDocument = (uri: any, content: string) => {
+        const lines = content.split("\n");
+        return {
+          uri,
+          getText: () => content,
+          lineCount: lines.length,
+          lineAt: (line: number) => ({ text: lines[line] ?? "" }),
+        };
+      };
       if (arg && typeof arg === "object" && "content" in arg) {
-        return { uri: makeUri(`/virtual/${Math.random().toString(36).slice(2)}.txt`), getText: () => arg.content, lineCount: String(arg.content).split("\n").length };
+        return makeDocument(makeUri(`/virtual/${Math.random().toString(36).slice(2)}.txt`), String(arg.content));
       }
       const filePath = arg.fsPath ?? String(arg);
       const content = fs.existsSync(filePath) ? fs.readFileSync(filePath, "utf8") : "";
-      return { uri: makeUri(filePath), getText: () => content, lineCount: content.split("\n").length };
+      return makeDocument(makeUri(filePath), content);
     },
   };
 

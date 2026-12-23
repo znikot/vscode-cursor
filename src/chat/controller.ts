@@ -122,6 +122,7 @@ import * as nodeFs from "node:fs/promises";
 import { searchPlanCatalog } from "../plans/planSearch.ts";
 import type { PlanCatalogPayload } from "./protocol.ts";
 import { openPlanInEditor } from "../plans/openPlan.ts";
+import { openWorkspaceFile } from "./openWorkspaceFile.ts";
 import {
   applyTodoSnapshotsToPlanFile,
   mergeTodoSnapshotsIntoDocument,
@@ -3885,18 +3886,18 @@ export class ChatController implements vscode.Disposable {
       return;
     }
     try {
-      const document = existsSync(absolute)
-        ? await vscode.workspace.openTextDocument(vscode.Uri.file(absolute))
-        : await (async () => {
-            const pending = this.findToolDiffForPath(filePath);
-            if (!pending) {
-              throw new Error("missing");
-            }
-            return vscode.workspace.openTextDocument({
-              content: pending.newText,
-              language: languageForPath(absolute),
-            });
-          })();
+      if (existsSync(absolute)) {
+        await openWorkspaceFile(vscode.Uri.file(absolute), line, endLine);
+        return;
+      }
+      const pending = this.findToolDiffForPath(filePath);
+      if (!pending) {
+        throw new Error("missing");
+      }
+      const document = await vscode.workspace.openTextDocument({
+        content: pending.newText,
+        language: languageForPath(absolute),
+      });
       const editor = await vscode.window.showTextDocument(document, {
         preview: false,
         viewColumn: vscode.ViewColumn.Active,
