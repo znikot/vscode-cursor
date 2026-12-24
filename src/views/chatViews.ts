@@ -35,7 +35,7 @@ export function renderChatHtml(webview: vscode.Webview, extensionUri: vscode.Uri
     }
     ${iconThemeCss}
   </style>
-  <title>Cursor Agent</title>
+  <title>Grok Build</title>
 </head>
 <body>
   <div id="app">
@@ -86,7 +86,7 @@ export function renderChatHtml(webview: vscode.Webview, extensionUri: vscode.Uri
       <div id="sessionHome" class="session-home hidden" aria-hidden="true">
         <div class="session-home-inner">
           <span class="session-home-watermark codicon codicon-sparkle" aria-hidden="true"></span>
-          <p class="session-home-welcome">在编辑器中与 Cursor 编程助手协作</p>
+          <p class="session-home-welcome">在编辑器中与 Grok Build 协作</p>
           <ul class="session-home-shortcuts" aria-label="使用提示">
             <li class="session-home-shortcut">
               <span class="session-home-shortcut-icon codicon codicon-file" aria-hidden="true"></span>
@@ -142,7 +142,7 @@ export function renderChatHtml(webview: vscode.Webview, extensionUri: vscode.Uri
               contenteditable="true"
               role="textbox"
               aria-multiline="true"
-              data-placeholder="Ask Cursor… (/commands, @files — Enter to send, Shift+Enter for a new line)"
+              data-placeholder="Ask Grok Build… (/commands, @files — Enter to send, Shift+Enter for a new line)"
               aria-label="Message"
             ></div>
           </div>
@@ -286,7 +286,7 @@ export class ChatPanelManager implements vscode.Disposable {
     }
     const panel = vscode.window.createWebviewPanel(
       "cursorAgent.chatPanel",
-      "Cursor Agent",
+      "Grok Build",
       vscode.ViewColumn.Beside,
       {
         enableScripts: true,

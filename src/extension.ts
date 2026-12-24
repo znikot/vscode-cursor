@@ -1,14 +1,17 @@
 import * as vscode from "vscode";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { formatCommandLine, parseVersion } from "./agentArgs.ts";
+import { formatCommandLine } from "./agentArgs.ts";
 import { ChatController } from "./chat/controller.ts";
 import { getConfig, workspaceCwd } from "./config.ts";
 import { ChatPanelManager, ChatViewProvider } from "./views/chatViews.ts";
 import { AgentTerminalManager, registerTerminalProfile } from "./terminalSession.ts";
 import { registerPlanEditor } from "./plans/planEditorProvider.ts";
 import { executeBuildPlan } from "./plans/buildPlan.ts";
-import { isCursorPlanUri } from "./plans/planFileFormat.ts";
+import { isRecognizedPlanUri } from "./plans/planFileFormat.ts";
+import { backendLabel, missingCliHint } from "./agentBackend.ts";
+import { resolveAgentLaunch } from "./agentLaunch.ts";
+import { parseVersion } from "./agentArgs.ts";
 
 const execFileAsync = promisify(execFile);
 
@@ -19,7 +22,7 @@ let panelManager: ChatPanelManager;
 let terminals: AgentTerminalManager;
 
 export function activate(context: vscode.ExtensionContext): void {
-  log = vscode.window.createOutputChannel("Cursor Agent", { log: true });
+  log = vscode.window.createOutputChannel("Grok Build", { log: true });
   context.subscriptions.push(log);
 
   controller = new ChatController(context, log);
@@ -52,13 +55,13 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand("cursorAgent.checkCli", () => checkCli(true)),
     vscode.commands.registerCommand("cursorAgent.showLog", () => log.show(true)),
     vscode.commands.registerCommand("cursorAgent.openSettings", () =>
-      vscode.commands.executeCommand("workbench.action.openSettings", "@ext:znikot.cursor-agent"),
+      vscode.commands.executeCommand("workbench.action.openSettings", "@ext:znikot.grok-build"),
     ),
     vscode.commands.registerCommand("cursorAgent.clearPermissionGrants", () => controller.clearPermissionGrants()),
     vscode.commands.registerCommand("cursorAgent.buildPlan", async () => {
       const uri = vscode.window.activeTextEditor?.document.uri;
-      if (!uri || !isCursorPlanUri(uri.fsPath)) {
-        void vscode.window.showInformationMessage("Cursor Agent: open a .plan.md file first.");
+      if (!uri || !isRecognizedPlanUri(uri.fsPath)) {
+        void vscode.window.showInformationMessage("Grok Build: open a plan file first.");
         return;
       }
       await executeBuildPlan(controller, uri);
@@ -78,7 +81,7 @@ export function activate(context: vscode.ExtensionContext): void {
   );
 
   void vscode.commands.executeCommand("setContext", "cursorAgent.busy", false);
-  log.info(`Cursor Agent activated (executable: ${getConfig().executable})`);
+  log.info(`Grok Build activated (executable: ${getConfig().executable})`);
   controller.warmConnectionIfNeeded();
   context.subscriptions.push(
     vscode.workspace.onDidChangeWorkspaceFolders(() => controller.warmConnectionIfNeeded()),
@@ -106,7 +109,7 @@ async function focusChat(): Promise<void> {
 async function attachSelection(): Promise<void> {
   const editor = vscode.window.activeTextEditor;
   if (!controller.addSelectionFromEditor(editor)) {
-    void vscode.window.showInformationMessage("Cursor Agent: select some code first.");
+    void vscode.window.showInformationMessage("Grok Build: select some code first.");
     return;
   }
   await focusChat();
@@ -115,7 +118,7 @@ async function attachSelection(): Promise<void> {
 async function attachFile(uri?: vscode.Uri): Promise<void> {
   const editor = vscode.window.activeTextEditor;
   if (!controller.addFile(uri, editor)) {
-    void vscode.window.showInformationMessage("Cursor Agent: no file to attach.");
+    void vscode.window.showInformationMessage("Grok Build: no file to attach.");
     return;
   }
   await focusChat();
@@ -130,13 +133,18 @@ async function attachDiagnostics(): Promise<void> {
 async function checkCli(notify: boolean): Promise<void> {
   const config = getConfig();
   const cwd = workspaceCwd() ?? process.cwd();
+  const launch = await resolveAgentLaunch({
+    executable: config.executable,
+    acpArgs: config.acpArgs,
+    trustWorkspace: config.trustWorkspace,
+  });
   try {
-    const { stdout, stderr } = await execFileAsync(config.executable, ["--version"], { timeout: 10_000, cwd });
-    const version = parseVersion(`${stdout}\n${stderr}`) ?? stdout.trim();
-    log.info(`cursor-agent ${version} found at ${config.executable}`);
+    const { stdout, stderr } = await execFileAsync(launch.executable, ["--version"], { timeout: 10_000, cwd });
+    const version = parseVersion(`${stdout}\n${stderr}`) ?? launch.version ?? stdout.trim();
+    log.info(`${backendLabel(launch.backend)} ${version} found at ${launch.executable}`);
     if (notify) {
       const choice = await vscode.window.showInformationMessage(
-        `cursor-agent ${version} is available. Chat: ${formatCommandLine(config.executable, config.acpArgs)}`,
+        `${backendLabel(launch.backend)} ${version} is available. Chat: ${formatCommandLine(launch.executable, launch.args)}`,
         "Open Chat",
       );
       if (choice === "Open Chat") {
@@ -145,15 +153,17 @@ async function checkCli(notify: boolean): Promise<void> {
     }
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    log.error(`cursor-agent not runnable: ${message}`);
+    log.error(`${backendLabel(launch.backend)} not runnable: ${message}`);
     if (notify) {
       const choice = await vscode.window.showErrorMessage(
-        `cursor-agent was not found ("${config.executable}"). Install the CLI or set "cursorAgent.executable".`,
+        missingCliHint(launch.backend, launch.executable),
         "Install Instructions",
         "Open Settings",
       );
       if (choice === "Install Instructions") {
-        void vscode.env.openExternal(vscode.Uri.parse("https://cursor.com/docs/cli/overview"));
+        const docs =
+          launch.backend === "grok" ? "https://docs.x.ai/docs" : "https://cursor.com/docs/cli/overview";
+        void vscode.env.openExternal(vscode.Uri.parse(docs));
       } else if (choice === "Open Settings") {
         void vscode.commands.executeCommand("workbench.action.openSettings", "cursorAgent.executable");
       }

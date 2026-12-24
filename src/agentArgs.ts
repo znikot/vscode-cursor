@@ -1,5 +1,5 @@
 /**
- * Pure helpers that turn extension settings into `cursor-agent` arguments.
+ * Pure helpers that turn extension settings into agent CLI arguments.
  * No `vscode` imports here so the module stays unit-testable.
  */
 
@@ -79,6 +79,59 @@ export function buildAgentArgs(options: AgentLaunchOptions = {}): string[] {
   return out;
 }
 
+/**
+ * Grok Build TUI flags. Legacy `--plan`, `--mode ask`, and `--force` are not valid here.
+ * Grok has no ask permission mode, so ask leaves the CLI default.
+ *
+ * AI-assisted: map the extension TUI settings onto Grok Build flags.
+ * AI-assisted since: 2026-12-24
+ */
+export function buildGrokAgentArgs(options: AgentLaunchOptions = {}): string[] {
+  const out: string[] = [];
+
+  if (options.mode === "plan") {
+    out.push("--permission-mode", "plan");
+  }
+  if (options.model) {
+    out.push("-m", options.model);
+  }
+  if (options.force) {
+    out.push("--always-approve");
+  }
+  if (options.trust) {
+    out.push("--trust");
+  }
+  if (options.workspace) {
+    out.push("--cwd", options.workspace);
+  }
+  for (const dir of options.addDirs ?? []) {
+    out.push("--add-dir", dir);
+  }
+  if (options.continueSession) {
+    out.push("--continue");
+  }
+  if (options.resume === true) {
+    out.push("--resume");
+  } else if (typeof options.resume === "string" && options.resume.length > 0) {
+    out.push("--resume", options.resume);
+  }
+
+  out.push(...(options.args ?? []));
+
+  const prompt = options.prompt?.trim();
+  if (prompt) {
+    out.push(prompt);
+  }
+  return out;
+}
+
+export function buildBackendAgentArgs(
+  backend: "grok" | "cursor",
+  options: AgentLaunchOptions = {},
+): string[] {
+  return backend === "grok" ? buildGrokAgentArgs(options) : buildAgentArgs(options);
+}
+
 /** Quote an argument for display in a shell-ish command line. */
 export function quoteArg(arg: string): string {
   if (arg.length === 0) {
@@ -92,7 +145,7 @@ export function formatCommandLine(executable: string, args: readonly string[]): 
   return [executable, ...args].map(quoteArg).join(" ");
 }
 
-/** Version string extracted from `cursor-agent --version` output, if any. */
+/** Version string extracted from CLI `--version` output, if any. */
 export function parseVersion(output: string): string | undefined {
   const match = output.match(/\b(\d{4}\.\d{1,2}\.\d{1,2}(?:[-+][\w.]+)?)\b/);
   if (match?.[1]) {

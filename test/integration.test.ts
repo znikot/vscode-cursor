@@ -182,7 +182,7 @@ test("restoring the last session does not deadlock startup", async (t) => {
   void vscodeStub.workspace.workspaceState.update(`cursorAgent.openTabs:${workspaceKey}`, undefined);
 });
 
-test("Cursor Agent chat end-to-end over ACP", async (t) => {
+test("Grok Build chat end-to-end over ACP", async (t) => {
   extension.activate(context);
   assert.ok(state.viewProviders.has("cursorAgent.chat"), "the sidebar view provider should be registered");
   const commands = registeredCommands(vscodeStub);

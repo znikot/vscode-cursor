@@ -1,4 +1,4 @@
-# Cursor Agent VS Code extension — local build helpers.
+# Grok Build VS Code extension — local build helpers.
 # Requires Node.js, npm, and network for first-time `npm install` / vsce fetch.
 
 NPM ?= npm

@@ -20,7 +20,14 @@ export function inlineRetriableTransportError(assistantText: string): string | u
   return isRetriableAgentTransportError(detail) ? detail.trim() : undefined;
 }
 
-export function retriableAgentTransportHint(): string {
+export function retriableAgentTransportHint(backend: "grok" | "cursor" = "cursor"): string {
+  if (backend === "grok") {
+    return (
+      " This is usually a brief network drop between Grok Build and its servers (common on VPNs and remote dev boxes)." +
+      " The interactive CLI retries automatically; ACP mode often does not." +
+      " Try again, or run `grok login` and restart the agent."
+    );
+  }
   return (
     " This is usually a brief network drop between cursor-agent and Cursor's servers (common on VPNs and remote dev boxes)." +
     " The interactive CLI retries automatically; ACP mode often does not." +

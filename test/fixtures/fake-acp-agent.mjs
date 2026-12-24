@@ -23,6 +23,9 @@ const update = (sessionId, update) => send({ method: "session/update", params: {
 let sessionCounter = 0;
 let cancelled = false;
 let activePrompt = null;
+let listedSessions = [
+  { sessionId: "session-1", cwd: process.cwd(), title: "File And Shell", updatedAt: "2026-12-07T03:16:58.320Z" },
+];
 
 async function runPrompt(sessionId, promptId, prompt) {
   cancelled = false;
@@ -105,7 +108,7 @@ const handler = {
     agentCapabilities: {
       loadSession: true,
       promptCapabilities: { image: true, embeddedContext: false },
-      sessionCapabilities: { list: {} },
+      sessionCapabilities: { list: {}, delete: {} },
     },
     authMethods: [{ id: "cursor_login", name: "Cursor Login" }],
   }),
@@ -138,8 +141,12 @@ const handler = {
     return {};
   },
   "session/list": () => ({
-    sessions: [{ sessionId: "session-1", cwd: process.cwd(), title: "File And Shell", updatedAt: "2026-12-07T03:16:58.320Z" }],
+    sessions: listedSessions,
   }),
+  "session/delete": (params) => {
+    listedSessions = listedSessions.filter((session) => session.sessionId !== params.sessionId);
+    return {};
+  },
   "session/set_mode": (params) => {
     update(params.sessionId, { sessionUpdate: "current_mode_update", currentModeId: params.modeId });
     return {};
@@ -153,13 +160,11 @@ const handler = {
     }
     return { configOptions: [] };
   },
-  "session/cancel": (params) => {
+  "session/cancel": () => {
+    // Leave the prompt RPC open until runPrompt observes the cancellation.
+    // Completing it here lets a follow-up start while the old permission
+    // request is still waiting, and that request would consume the next answer.
     cancelled = true;
-    const id = activePrompt;
-    activePrompt = null;
-    if (id !== null) {
-      send({ id, result: { stopReason: "cancelled" } });
-    }
     return undefined;
   },
   "session/prompt": (params) => {

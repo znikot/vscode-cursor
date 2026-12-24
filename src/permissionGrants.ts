@@ -173,10 +173,10 @@ export function isGlobalGrantOptionId(optionId: string): boolean {
 /** Append global Always options when the agent only exposes session-scoped choices. */
 export function augmentPermissionOptions(options: PermissionOption[]): PermissionOption[] {
   const out = [...options];
-  if (!out.some((option) => option.kind === "allow_always")) {
+  if (!out.some((option) => option.kind === "allow_always" || option.kind.startsWith("allow_always"))) {
     out.push({ optionId: PERMISSION_GRANT_ALLOW_ID, name: "Always allow", kind: "allow_always" });
   }
-  if (!out.some((option) => option.kind === "reject_always")) {
+  if (!out.some((option) => option.kind === "reject_always" || option.kind.startsWith("reject_always"))) {
     out.push({ optionId: PERMISSION_GRANT_REJECT_ID, name: "Always reject", kind: "reject_always" });
   }
   return out;
@@ -185,15 +185,15 @@ export function augmentPermissionOptions(options: PermissionOption[]): Permissio
 export function pickAllowOption(options: PermissionOption[]): PermissionOption | undefined {
   return (
     options.find((option) => option.kind === "allow_once") ??
-    options.find((option) => option.kind === "allow_always") ??
-    options.find((option) => option.kind !== "reject_once" && option.kind !== "reject_always")
+    options.find((option) => option.kind === "allow_always" || option.kind.startsWith("allow")) ??
+    options.find((option) => !option.kind.startsWith("reject"))
   );
 }
 
 export function pickRejectOption(options: PermissionOption[]): PermissionOption | undefined {
   return (
     options.find((option) => option.kind === "reject_once") ??
-    options.find((option) => option.kind === "reject_always")
+    options.find((option) => option.kind === "reject_always" || option.kind.startsWith("reject"))
   );
 }
 
@@ -201,10 +201,10 @@ export function grantDecisionForChoice(
   optionId: string,
   optionKind: string | undefined,
 ): PermissionGrantDecision | undefined {
-  if (optionId === PERMISSION_GRANT_ALLOW_ID || optionKind === "allow_always") {
+  if (optionId === PERMISSION_GRANT_ALLOW_ID || optionKind === "allow_always" || optionKind?.startsWith("allow_always")) {
     return "allow";
   }
-  if (optionId === PERMISSION_GRANT_REJECT_ID || optionKind === "reject_always") {
+  if (optionId === PERMISSION_GRANT_REJECT_ID || optionKind === "reject_always" || optionKind?.startsWith("reject_always")) {
     return "reject";
   }
   return undefined;

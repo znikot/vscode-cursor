@@ -1,8 +1,8 @@
 {
-  "name": "cursor-agent",
-  "displayName": "Cursor Agent",
-  "description": "Cursor's coding agent inside VS Code: a native side-panel chat powered by the official cursor-agent CLI over the Agent Client Protocol (ACP).",
-  "version": "0.1.2",
+  "name": "grok-build",
+  "displayName": "Grok Build",
+  "description": "Coding agent chat inside VS Code: a native side panel for Grok Build and the legacy cursor-agent CLI over the Agent Client Protocol (ACP).",
+  "version": "0.2.0",
   "publisher": "znikot",
   "license": "MIT",
   "repository": {
@@ -22,6 +22,8 @@
     "Programming Languages"
   ],
   "keywords": [
+    "grok",
+    "grok-build",
     "cursor",
     "cursor-agent",
     "agent",
@@ -40,7 +42,7 @@
       "secondarySidebar": [
         {
           "id": "cursorAgent",
-          "title": "Cursor",
+          "title": "Grok Build",
           "icon": "media/agent.svg"
         }
       ]
@@ -58,80 +60,80 @@
       {
         "command": "cursorAgent.openChat",
         "title": "Open Chat",
-        "category": "Cursor Agent",
+        "category": "Grok Build",
         "icon": "$(comment-discussion)"
       },
       {
         "command": "cursorAgent.newSession",
         "title": "New Session",
-        "category": "Cursor Agent",
+        "category": "Grok Build",
         "icon": "$(add)"
       },
       {
         "command": "cursorAgent.resumeSession",
         "title": "Resume Session…",
-        "category": "Cursor Agent",
+        "category": "Grok Build",
         "icon": "$(history)"
       },
       {
         "command": "cursorAgent.attachSelection",
         "title": "Attach Selection to Chat",
-        "category": "Cursor Agent"
+        "category": "Grok Build"
       },
       {
         "command": "cursorAgent.attachFile",
         "title": "Attach File to Chat",
-        "category": "Cursor Agent"
+        "category": "Grok Build"
       },
       {
         "command": "cursorAgent.attachDiagnostics",
         "title": "Attach Diagnostics to Chat",
-        "category": "Cursor Agent"
+        "category": "Grok Build"
       },
       {
         "command": "cursorAgent.cancel",
         "title": "Stop Agent",
-        "category": "Cursor Agent",
+        "category": "Grok Build",
         "icon": "$(debug-stop)"
       },
       {
         "command": "cursorAgent.openInEditor",
         "title": "Open Chat in Editor",
-        "category": "Cursor Agent",
+        "category": "Grok Build",
         "icon": "$(open-preview)"
       },
       {
         "command": "cursorAgent.openTerminal",
         "title": "Open Agent TUI in Terminal",
-        "category": "Cursor Agent",
+        "category": "Grok Build",
         "icon": "$(terminal)"
       },
       {
         "command": "cursorAgent.checkCli",
-        "title": "Check cursor-agent CLI Installation",
-        "category": "Cursor Agent"
+        "title": "Check Agent CLI Installation",
+        "category": "Grok Build"
       },
       {
         "command": "cursorAgent.showLog",
         "title": "Show Agent Log",
-        "category": "Cursor Agent",
+        "category": "Grok Build",
         "icon": "$(output)"
       },
       {
         "command": "cursorAgent.openSettings",
         "title": "Open Settings",
-        "category": "Cursor Agent",
+        "category": "Grok Build",
         "icon": "$(gear)"
       },
       {
         "command": "cursorAgent.clearPermissionGrants",
         "title": "Clear Saved Permission Choices",
-        "category": "Cursor Agent"
+        "category": "Grok Build"
       },
       {
         "command": "cursorAgent.buildPlan",
         "title": "Build Plan",
-        "category": "Cursor Agent",
+        "category": "Grok Build",
         "icon": {
           "light": "media/plan-light.svg",
           "dark": "media/plan-dark.svg"
@@ -140,7 +142,7 @@
       {
         "command": "cursorAgent.newPlan",
         "title": "New Plan",
-        "category": "Cursor Agent",
+        "category": "Grok Build",
         "icon": {
           "light": "media/plan-light.svg",
           "dark": "media/plan-dark.svg"
@@ -152,17 +154,24 @@
         {
           "viewType": "cursorAgent.planEditor",
           "filenamePattern": "*.plan.md"
+        },
+        {
+          "viewType": "cursorAgent.planEditor",
+          "filenamePattern": "**/.grok/sessions/**/plan.md"
         }
       ]
     },
     "customEditors": [
       {
         "viewType": "cursorAgent.planEditor",
-        "displayName": "Cursor Plan",
+        "displayName": "Grok Build Plan",
         "priority": "default",
         "selector": [
           {
             "filenamePattern": "*.plan.md"
+          },
+          {
+            "filenamePattern": "**/.grok/sessions/**/plan.md"
           }
         ],
         "icon": {
@@ -243,18 +252,18 @@
       "profiles": [
         {
           "id": "cursorAgent.profile",
-          "title": "Cursor Agent",
+          "title": "Grok Build",
           "icon": "sparkle"
         }
       ]
     },
     "configuration": {
-      "title": "Cursor Agent",
+      "title": "Grok Build",
       "properties": {
         "cursorAgent.executable": {
           "type": "string",
           "default": "cursor-agent",
-          "markdownDescription": "Path to the `cursor-agent` executable. Leave the default if it is on `PATH`."
+          "markdownDescription": "Path to the agent CLI. The default `cursor-agent` prefers a runnable `grok` and starts Grok Build with `agent stdio`. Set a legacy `cursor-agent` path to keep the old CLI."
         },
         "cursorAgent.acpArgs": {
           "type": "array",
@@ -264,7 +273,7 @@
           "default": [
             "acp"
           ],
-          "markdownDescription": "Arguments used to start the CLI in ACP server mode."
+          "markdownDescription": "Arguments used to start the CLI in ACP server mode. The default `[\"acp\"]` is rewritten to `agent stdio` when the detected backend is Grok Build. Custom arguments are kept as written."
         },
         "cursorAgent.extraArgs": {
           "type": "array",
@@ -287,12 +296,12 @@
         "cursorAgent.model": {
           "type": "string",
           "default": "",
-          "markdownDescription": "Model ID used for new sessions (see `cursor-agent models`). Empty means Auto."
+          "markdownDescription": "Model ID used for new sessions. Empty means Auto."
         },
         "cursorAgent.autoConnect": {
           "type": "boolean",
           "default": true,
-          "markdownDescription": "Start `cursor-agent acp` when the workspace opens (in the background) so the first chat open is faster. Set false to connect only when you send a message or open chat."
+          "markdownDescription": "Start the agent ACP process when the workspace opens (in the background) so the first chat open is faster. Set false to connect only when you send a message or open chat."
         },
         "cursorAgent.restoreLastSession": {
           "type": "boolean",
@@ -317,7 +326,7 @@
         "cursorAgent.trustWorkspace": {
           "type": "boolean",
           "default": false,
-          "markdownDescription": "Pass `--trust` to `cursor-agent acp`. The CLI refuses (and appears to hang) in folders it has not trusted yet."
+          "markdownDescription": "Pass `--trust` to the ACP process. Grok Build needs it before `agent stdio`; the legacy CLI accepts it after `acp`. Without a TTY the trust prompt cannot be answered in the panel."
         },
         "cursorAgent.maxContextChars": {
           "type": "number",
@@ -355,13 +364,13 @@
         "cursorAgent.force": {
           "type": "boolean",
           "default": false,
-          "markdownDescription": "Pass `--force` to the TUI terminal command. Does not affect the chat panel."
+          "markdownDescription": "Auto-approve tools in the TUI terminal (`--force` on the legacy CLI, `--always-approve` on Grok Build). Does not affect the chat panel."
         },
         "cursorAgent.autoOpenPlan": {
           "type": "boolean",
           "default": false,
           "description": "自动打开计划",
-          "markdownDescription": "When the agent **writes** a new `*.plan.md` file in Plan mode, open it in the Cursor Plan editor. Does not open on read-only tool references."
+          "markdownDescription": "When the agent **writes** a new plan file in Plan mode, open it in the Grok Build Plan editor. Recognizes `*.plan.md` and Grok session `plan.md` files. Does not open on read-only tool references."
         },
         "cursorAgent.autoApproveModeSwitch": {
           "type": "string",

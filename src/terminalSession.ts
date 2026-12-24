@@ -1,5 +1,6 @@
 import * as vscode from "vscode";
-import { buildAgentArgs, formatCommandLine } from "./agentArgs.ts";
+import { buildBackendAgentArgs, formatCommandLine } from "./agentArgs.ts";
+import { resolveAgentLaunch } from "./agentLaunch.ts";
 import { getConfig, workspaceCwd } from "./config.ts";
 
 export interface OpenTerminalOptions {
@@ -8,8 +9,12 @@ export interface OpenTerminalOptions {
 }
 
 /**
- * The optional escape hatch: run the original interactive `cursor-agent` TUI in
- * a VS Code terminal. One terminal per folder is reused.
+ * The optional escape hatch: run the interactive CLI TUI in a VS Code terminal.
+ * One terminal per folder is reused. Grok Build and the legacy cursor-agent
+ * receive different flags.
+ *
+ * AI-assisted: launch the detected backend TUI instead of always using cursor-agent flags.
+ * AI-assisted since: 2026-12-24
  */
 export class AgentTerminalManager implements vscode.Disposable {
   private readonly terminals = new Map<string, vscode.Terminal>();
@@ -24,7 +29,7 @@ export class AgentTerminalManager implements vscode.Disposable {
     const cwd = options.cwd ?? defaultCwd();
     if (!cwd) {
       void vscode.window.showErrorMessage(
-        "Cursor Agent: open a folder first, or set a working directory for the TUI terminal.",
+        "Grok Build: open a folder first, or set a working directory for the TUI terminal.",
       );
       return undefined;
     }
@@ -35,7 +40,12 @@ export class AgentTerminalManager implements vscode.Disposable {
       return existing;
     }
 
-    const args = buildAgentArgs({
+    const launch = await resolveAgentLaunch({
+      executable: config.executable,
+      acpArgs: config.acpArgs,
+      trustWorkspace: false,
+    });
+    const args = buildBackendAgentArgs(launch.backend, {
       args: config.extraArgs,
       mode: config.mode,
       model: config.model || undefined,
@@ -44,11 +54,11 @@ export class AgentTerminalManager implements vscode.Disposable {
     const preference = options.location ?? config.terminalLocation;
     const location = preference === "panel" ? vscode.TerminalLocation.Panel : vscode.TerminalLocation.Editor;
 
-    this.log.info(`Launching TUI: ${formatCommandLine(config.executable, args)} (cwd: ${cwd})`);
+    this.log.info(`Launching TUI: ${formatCommandLine(launch.executable, args)} (cwd: ${cwd})`);
     const terminal = vscode.window.createTerminal({
-      name: `Cursor Agent — ${basename(cwd)}`,
+      name: `Grok Build — ${basename(cwd)}`,
       cwd,
-      shellPath: config.executable,
+      shellPath: launch.executable,
       shellArgs: args,
       env: { ...config.env },
       iconPath: new vscode.ThemeIcon("sparkle"),
@@ -86,15 +96,20 @@ export function basename(path: string): string {
   return parts[parts.length - 1] ?? normalized;
 }
 
-/** Terminal profile so `Cursor Agent` shows up in the terminal "+" dropdown. */
+/** Terminal profile so `Grok Build` shows up in the terminal "+" dropdown. */
 export function registerTerminalProfile(): vscode.Disposable {
   return vscode.window.registerTerminalProfileProvider("cursorAgent.profile", {
-    provideTerminalProfile(): vscode.TerminalProfile {
+    async provideTerminalProfile(): Promise<vscode.TerminalProfile> {
       const config = getConfig();
+      const launch = await resolveAgentLaunch({
+        executable: config.executable,
+        acpArgs: config.acpArgs,
+        trustWorkspace: false,
+      });
       return new vscode.TerminalProfile({
-        name: "Cursor Agent",
-        shellPath: config.executable,
-        shellArgs: buildAgentArgs({
+        name: "Grok Build",
+        shellPath: launch.executable,
+        shellArgs: buildBackendAgentArgs(launch.backend, {
           args: config.extraArgs,
           mode: config.mode,
           model: config.model || undefined,

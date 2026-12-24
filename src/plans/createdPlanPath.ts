@@ -1,6 +1,6 @@
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
-import { isCursorPlanUri } from "./planFileFormat.ts";
+import { isRecognizedPlanUri } from "./planFileFormat.ts";
 
 /** True for the agent's Create Plan tool, whose result names the saved plan file. */
 // AI-assisted: recognize Create Plan calls so their saved plan file can be linked
@@ -16,7 +16,7 @@ export function isCreatePlanTool(input: {
     return false;
   }
   const labels = [input.title, input.name].filter((value): value is string => typeof value === "string");
-  if (labels.some((label) => /^\s*create[\s_-]*plan(?:\s*:|\s*$)/i.test(label))) {
+  if (labels.some((label) => /^\s*create[\s_-]*plan(?:\s*:|\s*$)/i.test(label) || /^createplan$/i.test(label.trim()))) {
     return true;
   }
   const raw = input.rawInput;
@@ -94,13 +94,15 @@ export function planPathFromCreatePlanOutput(output: unknown): string | undefine
   if (!text) {
     return undefined;
   }
-  const saved = /Plan saved to\s+(.+?\.plan\.md)/i.exec(text);
-  const candidate = saved?.[1]?.trim() ?? /(?:file|vscode-remote):\/\/\S*?\.plan\.md/i.exec(text)?.[0];
+  const saved = /Plan saved to\s+(.+?(?:\.plan\.md|plan\.md))/i.exec(text);
+  const candidate =
+    saved?.[1]?.trim() ??
+    /(?:file|vscode-remote):\/\/\S*?(?:\.plan\.md|\/plan\.md)/i.exec(text)?.[0];
   if (!candidate) {
     return undefined;
   }
   const fsPath = uriToPath(candidate.replace(/^[<"'`]+|[>"'`]+$/g, ""));
-  if (!fsPath || !isCursorPlanUri(fsPath)) {
+  if (!fsPath || !isRecognizedPlanUri(fsPath)) {
     return undefined;
   }
   return fsPath;

@@ -44,6 +44,8 @@ export interface InitializeResponse {
   agentCapabilities?: AgentCapabilities;
   authMethods?: AuthMethod[];
   agentInfo?: Implementation;
+  /** Agent-specific metadata. Grok Build puts slash commands here. */
+  _meta?: Record<string, unknown>;
 }
 
 /* ------------------------------- content --------------------------------- */
@@ -221,7 +223,8 @@ export interface SessionUpdateEnvelope {
 export interface PermissionOption {
   optionId: string;
   name: string;
-  kind: "allow_once" | "allow_always" | "reject_once" | "reject_always";
+  /** ACP kinds, plus Grok ids such as `allow_always_bash` before normalization. */
+  kind: string;
 }
 
 export interface RequestPermissionRequest {
@@ -246,6 +249,7 @@ export interface PromptUsage {
 export interface PromptResponse {
   stopReason: "end_turn" | "max_tokens" | "max_turn_requests" | "refusal" | "cancelled";
   usage?: PromptUsage;
+  _meta?: Record<string, unknown>;
 }
 
 /* --------------------------------- fs ------------------------------------ */

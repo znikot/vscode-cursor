@@ -71,6 +71,14 @@ test("extracts the saved plan path from Create Plan output", () => {
   assert.equal(planPathFromCreatePlanOutput(""), undefined);
   assert.equal(planPathFromCreatePlanOutput(undefined), undefined);
   assert.equal(planPathFromCreatePlanOutput("Plan saved to file:///tmp/notes.md"), undefined);
+  assert.equal(
+    planPathFromCreatePlanOutput("Plan saved to file:///Users/kinz/.grok/sessions/ws/sess/plan.md"),
+    "/Users/kinz/.grok/sessions/ws/sess/plan.md",
+  );
+});
+
+test("recognizes the Grok CreatePlan tool title", () => {
+  assert.equal(isCreatePlanTool({ title: "CreatePlan", kind: "other" }), true);
 });
 
 test("matches plan files by the session id suffix", () => {

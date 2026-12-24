@@ -3,6 +3,8 @@
  * without a VS Code dependency.
  */
 
+import { inferToolKind } from "../acp/toolKind.ts";
+
 export interface ContextChip {
   id: string;
   kind: "selection" | "file" | "diagnostics" | "image";
@@ -25,7 +27,10 @@ export type ChatItem =
   | PlanLinkItem
   | NoticeItem
   | PermissionItem
-  | ModeSwitchItem;
+  | ModeSwitchItem
+  | QuestionItem
+  | PlanApprovalItem
+  | ElicitationItem;
 
 /** Attachments shown on the user bubble (subset of {@link ContextChip}). */
 export type UserMessageAttachment = Pick<
@@ -223,6 +228,49 @@ export interface PermissionItem {
   at: number;
 }
 
+export interface QuestionItem {
+  kind: "question";
+  id: string;
+  title: string;
+  questions: {
+    id: string;
+    prompt: string;
+    allowMultiple: boolean;
+    options: { id: string; label: string }[];
+  }[];
+  resolved?: { label: string };
+  at: number;
+}
+
+export interface PlanApprovalItem {
+  kind: "plan_approval";
+  id: string;
+  title: string;
+  overview?: string;
+  plan: string;
+  todos: { id: string; content: string; status: string }[];
+  planUri?: string;
+  resolved?: { label: string };
+  at: number;
+}
+
+export interface ElicitationItem {
+  kind: "elicitation";
+  id: string;
+  message: string;
+  mode: "form" | "url";
+  url?: string;
+  fields: {
+    name: string;
+    title: string;
+    type: "string" | "number" | "integer" | "boolean";
+    required: boolean;
+    enumValues?: string[];
+  }[];
+  resolved?: { label: string };
+  at: number;
+}
+
 let counter = 0;
 
 export function nextItemId(prefix = "item"): string {
@@ -344,6 +392,12 @@ export function applyToolPatch(
   if (update.kind) {
     next.toolKind = update.kind;
   }
+  next.toolKind = inferToolKind({
+    kind: next.toolKind,
+    title: next.title,
+    name: next.name,
+    rawInput: update.rawInput ?? next.input,
+  });
   if (update.status) {
     next.status = update.status as ToolItem["status"];
     if (

@@ -32,7 +32,7 @@ export function executeToolCommandLine(item: Pick<ToolItem, "toolKind" | "input"
     return undefined;
   }
   const parsed = parseInput(item.input);
-  const command = pickString(parsed, ["command", "cmd", "script"]);
+  const command = pickString(parsed, ["command", "cmd", "script", "shellCommand"]);
   if (command) {
     return command;
   }
@@ -65,7 +65,7 @@ export function toolSummaryHint(item: Pick<ToolItem, "toolKind" | "input" | "loc
       return command.length > 140 ? `${command.slice(0, 137)}…` : command;
     }
     case "fetch": {
-      return pickString(parsed, ["url", "uri", "href"]);
+      return pickString(parsed, ["url", "uri", "href", "target_file"]);
     }
     case "search": {
       const query = pickString(parsed, ["pattern", "query", "search", "glob"]);
@@ -91,9 +91,9 @@ export function formatToolInputForDisplay(item: Pick<ToolItem, "toolKind" | "inp
   const parsed = parseInput(item.input);
   switch (item.toolKind) {
     case "execute": {
-      const command = pickString(parsed, ["command", "cmd", "script"]);
+      const command = pickString(parsed, ["command", "cmd", "script", "shellCommand"]);
       if (command) {
-        const cwd = pickString(parsed, ["cwd", "workingDirectory"]);
+        const cwd = pickString(parsed, ["cwd", "workingDirectory", "working_directory"]);
         return cwd ? `$ cd ${cwd}\n$ ${command}` : command;
       }
       break;
@@ -176,7 +176,7 @@ export function pathToolFileRefs(item: Pick<ToolItem, "locations" | "input">): {
     }));
   }
   const parsed = parseInput(item.input);
-  const singlePath = pickString(parsed, ["path", "file", "from", "to", "source", "destination"]);
+  const singlePath = pickString(parsed, ["path", "file", "file_path", "target_file", "from", "to", "source", "destination"]);
   if (singlePath) {
     return [{ path: singlePath }];
   }

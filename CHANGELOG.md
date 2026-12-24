@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.2.0
+
+- **Grok Build**：默认探测并启动 Grok Build（`grok agent stdio`），按 `--version` 识别后端。`cursor-agent` 实际是 Grok 时按 Grok 处理。显式设置的可执行文件和自定义 `acpArgs` 保持不变。
+- **旧版 CLI**：仍可用旧版 `cursor-agent acp`。登录提示、信任参数、TUI 参数和套餐用量按后端区分。
+- **会话**：Grok 的 Agent 模式 `default` 显示为 Agent；斜杠命令读取 initialize 元数据；`session/load` 失败时尝试 `session/resume`。
+- **交互**：提问、计划审批和 MCP 输入可以在聊天里回答；取消回合会结束未完成的阻塞请求。忙碌时发送跟进消息会先取消上一轮权限请求，避免旧请求吃掉新回合的回答。
+- **计划与用量**：识别 Grok 会话目录里的 `plan.md`；Grok 套餐条读取 `grok usage --json`。
+- **删除**：欢迎页历史列表、历史会话下拉和计划下拉可删除对应会话或计划文件。会话删除在确认后调用当前 Grok Build 的删除接口；旧版 Cursor CLI 不支持删除会话。
+- **文案**：侧栏、命令面板、输出面板、聊天和计划编辑器中的产品名改为 Grok Build。包名改为 `grok-build`，扩展 ID 改为 `znikot.grok-build`，安装包文件名为 `grok-build-<version>.vsix`。`cursorAgent.*` 设置键和命令 ID 保持不变。
+
 ## 0.1.2
 
 - **Plan**：`*.plan.md` 自定义编辑器（待办、正文预览、构建）；聊天内计划目录与 New/Build Plan；ACP 待办与 frontmatter 同步。

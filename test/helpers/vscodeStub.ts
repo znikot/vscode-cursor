@@ -85,7 +85,7 @@ export function createVscodeStub(state: StubState): any {
   }
 
   const logChannel = {
-    name: "Cursor Agent",
+    name: "Grok Build",
     info: (message: string) => state.logs.push(`INFO ${message}`),
     warn: (message: string) => state.logs.push(`WARN ${message}`),
     error: (message: string) => state.logs.push(`ERROR ${message}`),
@@ -175,11 +175,13 @@ export function createVscodeStub(state: StubState): any {
     onDidCloseTerminal: eventShim,
     onDidChangeActiveTerminal: eventShim,
     registerTerminalProfileProvider: () => disposable,
+    registerCustomEditorProvider: () => disposable,
     onDidChangeActiveTextEditor: eventShim,
     tabGroups: {
       get all() {
         return state.tabGroups;
       },
+      close: async () => true,
     },
   };
 

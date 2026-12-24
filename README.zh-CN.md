@@ -1,12 +1,12 @@
-# Cursor Agent for VS Code
+# Grok Build for VS Code
 
 [English](README.md) · 中文 · [GitHub](https://github.com/znikot/vscode-cursor)
 
-在 VS Code 里通过聊天面板使用 [Cursor 编程智能体](https://cursor.com/docs/cli/overview)，而不是把 CLI 硬塞进终端里凑合用。
+在 VS Code 里通过聊天面板使用 [Grok Build](https://docs.x.ai/docs)，而不是把 CLI 硬塞进终端里凑合用。
 
-本扩展通过 **Agent Client Protocol（ACP）** 连接官方 **`cursor-agent`** CLI（思路与 Zed、pi-vscode 类似）：流式回复、可展开的工具卡片、在界面里处理的权限确认，以及在采纳修改前查看 diff。
+本扩展通过 **Agent Client Protocol（ACP）** 连接 **Grok Build** 和旧版 **`cursor-agent`** CLI（思路与 Zed、pi-vscode 类似）：流式回复、可展开的工具卡片、在界面里处理的权限确认，以及在采纳修改前查看 diff。默认设置会优先使用可用的 `grok`，并以 `grok agent stdio` 启动。把 **`cursorAgent.executable`** 指到旧版 `cursor-agent` 即可继续使用旧 CLI。
 
-**CLI 和登录由你自己准备。** 扩展不包含模型、API 密钥或 Cursor 账号。
+**CLI 和登录由你自己准备。** 扩展不包含模型、API 密钥或 Grok 账号。
 
 **环境要求：** VS Code **1.106+**（Secondary Side Bar / 辅助侧栏）。
 
@@ -17,16 +17,20 @@
 **1. 安装并登录 CLI**
 
 ```bash
-curl https://cursor.com/install -fsS | bash
+# Grok Build（优先）
+grok login
+grok --version
+
+# 仍在使用的旧版 Cursor CLI
 cursor-agent login
 cursor-agent --version
 ```
 
-**2. 安装本扩展**（市场或 `.vsix`），执行 **Cursor Agent: Open Chat**。右侧 **Secondary Side Bar**（辅助侧栏，靠近 Copilot Chat）会出现 Cursor 图标，视图也可以拖到别的位置。
+**2. 安装本扩展**（市场或 `.vsix`），执行 **Grok Build: Open Chat**。右侧 **Secondary Side Bar**（辅助侧栏，靠近 Copilot Chat）会出现 Grok Build 视图，也可以拖到别的位置。
 
 **3. 直接提问。** 选中代码后按 **⌘⌥A** / **Ctrl+Alt+A**，可把选区作为上下文附在发送内容里。
 
-若 VS Code 找不到 `cursor-agent`（nvm、asdf、Homebrew 等环境较常见），把 **`cursorAgent.executable`** 设为可执行文件的完整路径。
+若 VS Code 找不到 `grok` 或 `cursor-agent`（nvm、asdf、Homebrew 等环境较常见），把 **`cursorAgent.executable`** 设为可执行文件的完整路径。名叫 `cursor-agent`、版本却是 `grok 2.x` 的程序按 Grok Build 处理。
 
 **工作目录：** 单根工作区使用当前文件夹；多根工作区使用 `.code-workspace` 文件所在目录。
 
@@ -34,7 +38,7 @@ cursor-agent --version
 
 ## 为什么不用终端里跑 CLI？
 
-`cursor-agent acp` 通过标准输入输出上的 JSON-RPC 通信，扩展可以搭真正的 UI，而不是解析 TUI 输出：
+Grok Build 用 `grok agent stdio` 提供 ACP，旧版 CLI 用 `cursor-agent acp`。扩展据此搭真正的 UI，而不是解析 TUI 输出：
 
 | 终端里 | 本扩展 |
 | --- | --- |
@@ -44,7 +48,7 @@ cursor-agent --version
 | 改动容易漏看 | 对 `edit` 工具提供 **Review diff** |
 | 会话绑在 shell 上 | 新建 / 恢复会话，模式与模型选择 |
 
-仍想用经典 TUI？**Cursor Agent: Open Agent TUI in Terminal** 仍在，另有 **Cursor Agent** 终端配置文件。
+仍想用经典 TUI？**Grok Build: Open Agent TUI in Terminal** 仍在，另有 **Grok Build** 终端配置文件。
 
 ---
 
@@ -68,30 +72,32 @@ cursor-agent --version
 
 - **模式** — 在输入区切换 `agent`、`plan`、`ask`。
 - **模型** — 使用账号下可见的任意模型；可用 **`cursorAgent.model`** 设默认。
-- **Fast** — 模型支持时，**Fast** 药丸通过 `session/set_model` 切换 Cursor 的 `fast` 参数。
+- **Fast** — 模型支持时，**Fast** 药丸通过 `session/set_model` 切换模型的 `fast` 参数。
 - **权限** — 提示出现在对话流中。通过 **`cursorAgent.autoApprove`**（`never`、`readOnly`、`always`）调节。「始终允许」会全局记住，直到执行 **Clear Saved Permission Choices**。
 - **紧凑布局** — **`cursorAgent.compactChat`** 减少装饰，并折叠内联编辑预览（文件名与 Open diff 保留）。
 
 ### 会话
 
 - **新建** 或 **Resume Session…**（列表来自 `session/list`，重放通过 `session/load`）。
+- **删除** 欢迎页历史列表或历史会话下拉中的已保存会话。确认后由 Grok Build 从历史中移除。旧版 Cursor CLI 不能删除会话。
+- **删除** 计划下拉中的计划。确认后删除对应计划文件。
 - **自动恢复默认关闭** — 重放很长历史可能较慢；仅当需要时才开启 **`cursorAgent.restoreLastSession`**。
 
 ### 底层仍用你的 VS Code 环境
 
 扩展在本地实现文件读写与终端工具（`fs/*`、`terminal/*`），智能体操作的是真实工作区与集成终端。
 
-**CLI 检查** — **Check cursor-agent CLI Installation** 显示检测到的版本并给出安装指引。
+**CLI 检查** — **Check Agent CLI Installation** 显示检测到的后端、版本和 ACP 命令。
 
 ---
 
 ## 卡住时怎么办
 
-打开 **输出 → Cursor Agent**。连接各阶段（`initialize`、创建/恢复会话、耗时）都会记录；长时间无响应会给出**可重试的错误**，而不是一直转圈（最长约五分钟）。
+打开 **输出 → Grok Build**。连接各阶段（`initialize`、创建/恢复会话、耗时）都会记录；长时间无响应会给出**可重试的错误**，而不是一直转圈（最长约五分钟）。
 
 | 现象 | 建议 |
 | --- | --- |
-| **等待工作区信任** | `cursor-agent acp` 没有 TTY，无法在面板里回答 CLI 的信任提示。请在本文件夹的终端里先运行一次 `cursor-agent`，或设置 **`cursorAgent.trustWorkspace`** 传入 `--trust`。 |
+| **等待工作区信任** | ACP 进程没有 TTY，无法在面板里回答 CLI 的信任提示。请在本文件夹的终端里先运行一次 `grok` 或 `cursor-agent`，或设置 **`cursorAgent.trustWorkspace`** 传入 `--trust`。 |
 | **第一次打开很慢** | ACP 下首次 `session/new` 往往比直接打开 TUI 久——CLI 要先加载模型、技能与工作区上下文。在日志里找 `session/new answered in …ms`。**`cursorAgent.autoConnect`**（默认 **开**）会在打开工作区时后台连接，许多等待发生在打开聊天之前。除非需要自动续会话，否则保持 **`cursorAgent.restoreLastSession`** 关闭。 |
 
 ---
@@ -108,8 +114,8 @@ cursor-agent --version
 | **Attach Diagnostics to Chat** | 附加工作区或文件的诊断信息。 |
 | **Stop Agent** | 取消当前轮次（⌘⌥. / Ctrl+Alt+.）。 |
 | **Open Chat in Editor** | 在编辑器标签中打开同一聊天。 |
-| **Open Agent TUI in Terminal** | 交互式 `cursor-agent` CLI。 |
-| **Check cursor-agent CLI Installation** | 版本与安装提示。 |
+| **Open Agent TUI in Terminal** | 按检测到的后端打开 Grok Build 或旧版 `cursor-agent` 的交互界面。 |
+| **Check Agent CLI Installation** | 后端、版本与 ACP 命令。 |
 | **Show Agent Log** | ACP 报文与错误。 |
 | **Open Settings** | 扩展设置。 |
 | **Clear Saved Permission Choices** | 清除全局「始终允许」记录。 |
@@ -120,15 +126,15 @@ cursor-agent --version
 
 | 设置项 | 默认值 | 说明 |
 | --- | --- | --- |
-| `cursorAgent.executable` | `cursor-agent` | ACP 模式使用的 CLI 路径。 |
-| `cursorAgent.acpArgs` | `["acp"]` | 启动 ACP 服务的参数。 |
+| `cursorAgent.executable` | `cursor-agent` | 默认在已安装时优先使用 `grok`。要继续用旧 CLI，请改成旧版路径。 |
+| `cursorAgent.acpArgs` | `["acp"]` | 检测到 Grok Build 时，默认参数会改成 `agent stdio`。自定义参数保持原样。 |
 | `cursorAgent.defaultMode` | `agent` | 新会话模式：`agent`、`plan`、`ask`。 |
 | `cursorAgent.model` | `""` | 模型 ID；空则使用 CLI 默认。 |
 | `cursorAgent.autoConnect` | `true` | 打开工作区时后台连接（首次打开聊天更快）。设为 `false` 则仅在打开聊天或发送消息时连接。 |
 | `cursorAgent.restoreLastSession` | `false` | 打开时恢复上次会话；可能较慢。 |
 | `cursorAgent.compactChat` | `false` | 更紧凑的工具/编辑 UI。 |
 | `cursorAgent.autoApprove` | `never` | `never`、`readOnly`、`always`。 |
-| `cursorAgent.trustWorkspace` | `false` | 向 `cursor-agent acp` 传入 `--trust`。 |
+| `cursorAgent.trustWorkspace` | `false` | 传入 `--trust`。Grok Build 需要把它放在 `agent stdio` 前面。 |
 | `cursorAgent.maxContextChars` | `60000` | 单个附件最大字符数。 |
 | `cursorAgent.env` | `{}` | 传给智能体进程的额外环境变量。 |
 
@@ -154,7 +160,7 @@ src/webview/       聊天 UI（Markdown、工具、权限、输入区）
 src/terminalSession.ts   可选 TUI 与终端配置
 ```
 
-- 每个扩展宿主一个 `cursor-agent acp` 进程；UI 由 `session/update` 驱动（含增量 `tool_call_update`）。
+- 每个扩展宿主一个 ACP 进程（`grok agent stdio` 或旧版 `cursor-agent acp`）；UI 由 `session/update` 驱动（含增量 `tool_call_update`）。
 - 未知的更新类型会记录并跳过，避免新版 CLI 把面板搞挂。
 - Webview 只收到对话项与用户操作，不直接拿到文件全文或凭据。
 
@@ -176,6 +182,6 @@ make vsix           # 同上；make help 查看目标
 
 ## 图标与许可
 
-市场与活动栏图标源自 Cursor 应用图标（Cursor 为 Anysphere, Inc. 商标），仅用于表明与 Cursor CLI 的集成关系。**本项目与 Cursor 无隶属或背书关系。** 需要时可运行 `scripts/make-icon.sh` 重新生成资源。
+市场与活动栏图标源自 Cursor 应用图标（Cursor 为 Anysphere, Inc. 商标）。扩展仍支持旧版 `cursor-agent` CLI，因此继续使用这些图标。**本项目与 Cursor 无隶属或背书关系。** 需要时可运行 `scripts/make-icon.sh` 重新生成资源。
 
 **许可证：** MIT

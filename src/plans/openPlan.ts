@@ -15,7 +15,7 @@ export async function openPlanInEditor(
   } catch (error) {
     log?.warn(`openWith plan editor failed for ${uri.fsPath}: ${errorMessage(error)}`);
     void vscode.window.showWarningMessage(
-      "Cursor Agent: could not open the plan in Cursor Plan. Try reloading the window or Reopen Editor With → Cursor Plan.",
+      "Grok Build: could not open the plan in Grok Build Plan. Try reloading the window or Reopen Editor With → Grok Build Plan.",
     );
   }
 }

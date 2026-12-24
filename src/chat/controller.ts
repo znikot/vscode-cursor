@@ -62,6 +62,35 @@ import {
 } from "./workspaceFileSearch.ts";
 import { stripCursorHarnessMarkup } from "./transcriptSanitize.ts";
 import { fetchCursorPlanUsage, readCursorSessionToken } from "../cursor/planUsage.ts";
+import { fetchGrokPlanUsage } from "../cursor/grokUsage.ts";
+import {
+  backendLabel,
+  commandsFromInitialize,
+  displayModeName,
+  loginCommand,
+  parseAvailableCommands,
+  resolveAdvertisedModeId,
+  trustHint,
+  type AgentBackend,
+} from "../agentBackend.ts";
+import { resolveAgentLaunch, type ResolvedLaunch } from "../agentLaunch.ts";
+import { normalizePermissionOptions } from "../acp/permissionOptions.ts";
+import { inferToolKind } from "../acp/toolKind.ts";
+import {
+  ASK_METHODS,
+  CREATE_PLAN_METHODS,
+  ELICIT_METHODS,
+  EXIT_PLAN_METHODS,
+  askQuestionResponse,
+  createPlanResponse,
+  elicitResponse,
+  exitPlanResponse,
+  parseAskQuestionRequest,
+  parseCreatePlanRequest,
+  parseElicitRequest,
+  parseExitPlanRequest,
+  type AskAnswer,
+} from "../acp/interactions.ts";
 import {
   inlineRetriableTransportError,
   isRetriableAgentTransportError,
@@ -96,13 +125,15 @@ import { flattenSessionConfigOptions } from "../acp/sessionConfigHelpers.ts";
 import { delayMs, errorMessage } from "../util/errors.ts";
 import { placementForIncomingUserChunk } from "./transcriptOrder.ts";
 import {
-  isCursorPlanUri,
   isPlanMarkdownPath,
+  isRecognizedPlanUri,
   normalizeTodoStatus,
   parsePlanFile,
+  planDisplayTitle,
   type PlanTodo,
 } from "../plans/planFileFormat.ts";
-import { bindPlanSession, lookupPlanSession, lookupPlanUriForSession } from "../plans/planBindings.ts";
+import { bindPlanSession, lookupPlanSession, lookupPlanUriForSession, unbindPlan, unbindPlansForSession } from "../plans/planBindings.ts";
+import { resolveDeletablePlanPath } from "../plans/planDelete.ts";
 import {
   choosePlanFileForSession,
   createPlanName,
@@ -112,6 +143,7 @@ import {
 import { resolvePlanSessionId } from "../plans/planSession.ts";
 import type { PlanCatalogEntryView } from "./protocol.ts";
 import {
+  findGrokPlanForSession,
   homePlansDir,
   mergeRecentPlans,
   scanPlanCatalog,
@@ -138,6 +170,13 @@ type Sink = (message: HostMessage) => void | PromiseLike<boolean>;
 const PERSIST_SNAPSHOT_DEBOUNCE_MS = 800;
 
 const READ_ONLY_KINDS = new Set(["read", "search", "fetch", "think"]);
+
+interface InteractionReply {
+  action: string;
+  answers?: AskAnswer[];
+  feedback?: string;
+  content?: Record<string, unknown>;
+}
 
 function newerTabUpdatedAt(a?: string, b?: string): string | undefined {
   if (!a) {
@@ -181,6 +220,8 @@ const MODE_SWITCH_TIMEOUT_MS = 15_000;
  */
 export class ChatController implements vscode.Disposable {
   private client: AcpClient | undefined;
+  private backend: AgentBackend = "cursor";
+  private launch: ResolvedLaunch | undefined;
   private connectPromise: Promise<boolean> | undefined;
   private sessionId: string | null = null;
   private title = "New chat";
@@ -188,6 +229,8 @@ export class ChatController implements vscode.Disposable {
   private modes: SessionSummary["modes"] = [];
   private model = "";
   private models: SessionSummary["models"] = [];
+  /** Context window advertised on the current model, when the backend reports it. */
+  private contextWindowTokens: number | undefined;
   /** Undefined when the current model has no `fast` parameter. */
   private fast: boolean | undefined;
   private configOptions: SessionConfigOption[] = [];
@@ -231,8 +274,11 @@ export class ChatController implements vscode.Disposable {
   private activeUserId: string | undefined;
   private pendingUserRaw: string | undefined;
   private readonly pendingPermissions = new Map<string, (optionId: string | null) => void>();
+  private readonly pendingInteractions = new Map<string, (payload: InteractionReply | null) => void>();
   /** True between `session/cancel` and the end of that turn. */
   private cancelling = false;
+  /** Settles when the in-flight `send()` turn leaves `promptWithTransportRetry`. */
+  private promptIdle: Promise<void> = Promise.resolve();
   private readonly sinks = new Set<Sink>();
   private cancellation: vscode.CancellationTokenSource | undefined;
   /** Bumped on each `send`; stale prompt completions must not clear `busy` or show stop notices. */
@@ -273,7 +319,7 @@ export class ChatController implements vscode.Disposable {
     this.context = context;
     this.loadPermissionGrants();
     this.log = log;
-    this.shellOutputChannel = vscode.window.createOutputChannel("Cursor Agent — Shell");
+    this.shellOutputChannel = vscode.window.createOutputChannel("Grok Build — Shell");
     this.loadStoredOpenTabs();
     void this.refreshPlanCatalog();
     this.planUsageRefresh = setInterval(() => void this.refreshPlanUsage(), 5 * 60_000);
@@ -400,7 +446,7 @@ export class ChatController implements vscode.Disposable {
     const sessionId = resolvePlanSessionId(this.context, uri, docSessionId ? { sessionId: docSessionId } : undefined);
     if (!sessionId) {
       void vscode.window.showInformationMessage(
-        "Cursor Agent: 此计划尚未关联会话。请先在聊天中创建该计划或使用 Build 绑定会话。",
+        "Grok Build: 此计划尚未关联会话。请先在聊天中创建该计划或使用 Build 绑定会话。",
       );
       return;
     }
@@ -425,7 +471,7 @@ export class ChatController implements vscode.Disposable {
   }
 
   private async onPlanFileLinked(fsPath: string, created: boolean): Promise<void> {
-    if (!isCursorPlanUri(fsPath) || !this.sessionId) {
+    if (!isRecognizedPlanUri(fsPath) || !this.sessionId) {
       return;
     }
     const sessionId = this.sessionId;
@@ -450,7 +496,8 @@ export class ChatController implements vscode.Disposable {
   private upsertPlanLink(uri: vscode.Uri): void {
     const planUri = uri.toString();
     const existing = this.items.find((item): item is PlanLinkItem => item.kind === "plan_link");
-    const title = path.basename(uri.fsPath).replace(/\.plan\.md$/u, "");
+    const base = path.basename(uri.fsPath);
+    const title = base === "plan.md" ? "Plan" : base.replace(/\.plan\.md$/u, "");
     if (existing) {
       this.patchItem(existing.id, { planUri, title } as Partial<ChatItem>);
       return;
@@ -483,7 +530,7 @@ export class ChatController implements vscode.Disposable {
   private collectPlanPathsFromTool(call: ToolCall | (ToolCallUpdate & { toolCallId: string })): string[] {
     const paths = new Set<string>();
     const ingest = (value: unknown): void => {
-      if (typeof value === "string" && isCursorPlanUri(value)) {
+      if (typeof value === "string" && isRecognizedPlanUri(value)) {
         paths.add(value);
       }
     };
@@ -549,7 +596,11 @@ export class ChatController implements vscode.Disposable {
         }
       }
     }
-    return choosePlanFileForSession(files, sessionId, planName);
+    const cursorPlan = choosePlanFileForSession(files, sessionId, planName);
+    if (cursorPlan) {
+      return cursorPlan;
+    }
+    return findGrokPlanForSession(sessionId);
   }
 
   // AI-assisted: link the plan file created by Create Plan even when its output has no path
@@ -646,7 +697,7 @@ export class ChatController implements vscode.Disposable {
     }
     if (call.content) {
       for (const block of call.content as { type?: string; path?: string; newText?: string }[]) {
-        if (block.type === "diff" && block.path && isCursorPlanUri(block.path) && block.newText !== undefined) {
+        if (block.type === "diff" && block.path && isRecognizedPlanUri(block.path) && block.newText !== undefined) {
           return paths;
         }
       }
@@ -762,7 +813,10 @@ export class ChatController implements vscode.Disposable {
     }
     this.planUsageInFlight = true;
     try {
-      const result = await fetchCursorPlanUsage();
+      const result =
+        this.backend === "grok"
+          ? await fetchGrokPlanUsage(this.launch?.executable ?? getConfig().executable)
+          : await fetchCursorPlanUsage();
       if (this.disposed) {
         return;
       }
@@ -1337,7 +1391,7 @@ export class ChatController implements vscode.Disposable {
     this.error = undefined;
     this.postState();
     this.post({ type: "session", session: this.sessionSummary() });
-    this.post({ type: "notice", level: "info", text: "Starting cursor-agent…" });
+    this.post({ type: "notice", level: "info", text: "Starting agent…" });
 
     // Keep the UI honest when the CLI is slow or wedged: report progress, then
     // give up with a retryable error instead of spinning forever.
@@ -1346,7 +1400,7 @@ export class ChatController implements vscode.Disposable {
         this.post({
           type: "notice",
           level: "warn",
-          text: "Still waiting for cursor-agent. Check Output → Cursor Agent for details.",
+          text: "Still waiting for the agent. Check Output → Grok Build for details.",
         });
       }
     }, 20_000);
@@ -1354,11 +1408,11 @@ export class ChatController implements vscode.Disposable {
       if (!this.connecting) {
         return;
       }
-      this.log.error("cursor-agent did not respond within the connect deadline; giving up on this attempt");
+      this.log.error(`${backendLabel(this.backend)} did not respond within the connect deadline; giving up on this attempt`);
       this.disposeClient();
       this.connecting = false;
       this.fail(
-        "cursor-agent did not respond. Run `cursor-agent login` if you are not signed in, then retry. See Output → Cursor Agent.",
+        `${backendLabel(this.backend)} did not respond. Run \`${loginCommand(this.backend)}\` if you are not signed in, then retry. See Output → Grok Build.`,
       );
       this.postState();
     }, SESSION_NEW_TIMEOUT_MS + 90_000);
@@ -1417,9 +1471,7 @@ export class ChatController implements vscode.Disposable {
     }
 
     if (trustBlocked) {
-      this.fail(
-        'cursor-agent is waiting for workspace trust. Open a terminal and run `cursor-agent` once to trust this folder, or enable "cursorAgent.trustWorkspace" and retry.',
-      );
+      this.fail(trustHint(this.backend));
     } else {
       const hint = await this.connectFailureHint(lastMessage, lastDiagnostics);
       this.fail(`Could not start the agent: ${lastMessage}.${hint}`);
@@ -1436,17 +1488,24 @@ export class ChatController implements vscode.Disposable {
       return { ok: false, message: "Open a folder before using the agent.", diagnostics: "", trustBlocked: false };
     }
 
-    const args = config.trustWorkspace ? [...config.acpArgs, "--trust"] : [...config.acpArgs];
+    const launch = await resolveAgentLaunch({
+      executable: config.executable,
+      acpArgs: config.acpArgs,
+      trustWorkspace: config.trustWorkspace,
+    });
+    this.launch = launch;
+    this.backend = launch.backend;
+    this.log.info(`starting ${backendLabel(launch.backend)}: ${launch.executable} ${launch.args.join(" ")}`);
     const client = new AcpClient({
-      command: config.executable,
-      args,
+      command: launch.executable,
+      args: launch.args,
       cwd,
       env: config.env,
-      clientInfo: { name: "vscode-cursor-agent", version: extensionVersion(this.context) },
+      clientInfo: { name: "vscode-grok-build", version: extensionVersion(this.context) },
       log: (level, message) => this.log[level](`[acp] ${message}`),
       onDiagnostic: (line) => {
         if (!config.trustWorkspace && /trust/i.test(line)) {
-          this.log.warn(`cursor-agent is waiting for workspace trust: ${line}`);
+          this.log.warn(`${backendLabel(this.backend)} is waiting for workspace trust: ${line}`);
           this.client?.dispose();
         }
       },
@@ -1454,14 +1513,21 @@ export class ChatController implements vscode.Disposable {
     this.client = client;
     client.onSessionUpdate((envelope) => this.handleUpdate(envelope));
     client.onCursorUpdateTodos((params) => this.handleCursorUpdateTodos(params));
+    client.onCursorNotice((method, params) => this.handleCursorNotice(method, params));
     client.onExit(() => this.handleAgentExit());
     client.setPermissionHandler((request) => this.askPermission(request));
+    this.registerInteractionHandlers(client);
 
     try {
-      this.post({ type: "notice", level: "info", text: "Starting cursor-agent…" });
+      this.post({ type: "notice", level: "info", text: `Starting ${backendLabel(this.backend)}…` });
       const init = await client.initialize();
       this.promptImages = Boolean(init.agentCapabilities?.promptCapabilities?.image);
-      this.post({ type: "notice", level: "info", text: "Opening a Cursor Agent session…" });
+      const initialCommands = commandsFromInitialize(init);
+      if (initialCommands.length > 0) {
+        this.availableCommands = initialCommands;
+      }
+      await this.authenticateIfNeeded(client, init);
+      this.post({ type: "notice", level: "info", text: "Opening a Grok Build session…" });
       await this.openInitialSession();
       void this.refreshSessions();
       return { ok: true };
@@ -1484,6 +1550,7 @@ export class ChatController implements vscode.Disposable {
     this.disposeClient();
     this.setBusy(false);
     this.resolvePermissions(null);
+    this.resolveInteractions(null);
     this.addNotice("warn", "The agent process exited. Send a message to restart it.");
     this.postState();
   }
@@ -1517,17 +1584,20 @@ export class ChatController implements vscode.Disposable {
   private async connectFailureHint(message: string, diagnostics: string): Promise<string> {
     if (this.isTransportFailure(message, diagnostics)) {
       const detail = diagnostics || message;
-      return ` ${detail}${retriableAgentTransportHint()}`;
+      return ` ${detail}${retriableAgentTransportHint(this.backend)}`;
     }
     if (diagnostics) {
-      return ` cursor-agent said: ${diagnostics}`;
+      return ` ${backendLabel(this.backend)} said: ${diagnostics}`;
     }
     if (message.includes("session/new")) {
       return (
-        " First session in this workspace can take several minutes while Cursor indexes it;" +
-        " keep waiting or check Output → Cursor Agent." +
-        " If startup never finishes, run `cursor-agent login`."
+        " First session in this workspace can take several minutes while the agent indexes it;" +
+        " keep waiting or check Output → Grok Build." +
+        ` If startup never finishes, run \`${loginCommand(this.backend)}\`.`
       );
+    }
+    if (this.backend === "grok") {
+      return " You may need to sign in: run `grok login`.";
     }
     const token = await readCursorSessionToken();
     if (!token) {
@@ -1656,8 +1726,9 @@ export class ChatController implements vscode.Disposable {
     const sessionId = this.sessionId;
     try {
       const config = getConfig();
-      if (config.mode !== this.mode && this.modes.some((mode) => mode.id === config.mode)) {
-        await this.setMode(config.mode);
+      const wantedMode = resolveAdvertisedModeId(config.mode, this.modes);
+      if (wantedMode && wantedMode !== this.mode) {
+        await this.setMode(wantedMode);
       }
       if (this.sessionId !== sessionId) {
         return;
@@ -1743,7 +1814,7 @@ export class ChatController implements vscode.Disposable {
       this.persistSession(sessionId);
       this.post({ type: "session", session: this.sessionSummary() });
       this.postOpenTabs();
-      let response: Awaited<ReturnType<AcpClient["loadSession"]>>;
+      let response: Awaited<ReturnType<AcpClient["loadSession"]>> | undefined;
       this.transcriptReplayMuted = true;
       try {
         response = await client.loadSession(sessionId, cwd, { token: loadToken.token });
@@ -1753,20 +1824,37 @@ export class ChatController implements vscode.Disposable {
           this.restoreSnapshotAfterAbortedLoad(sessionId, rollback);
           return;
         }
-        const cached = await this.cachedSnapshotFor(sessionId);
-        if (cached) {
-          if (options.background) {
-            this.log.debug(`background session/load failed: ${errorMessage(error)}`);
-            this.activateCachedSession(sessionId, cached);
-          } else {
-            this.log.warn(`session/load failed; using cached transcript: ${errorMessage(error)}`);
-            this.activateCachedSession(sessionId, cached, { warn: true });
+        let resumed = false;
+        if (client.initializeResult?.agentCapabilities?.sessionCapabilities?.resume) {
+          try {
+            this.transcriptReplayMuted = true;
+            response = await client.resumeSession(sessionId, cwd, { token: loadToken.token });
+            resumed = true;
+          } catch (resumeError) {
+            this.log.warn(`session/resume failed: ${errorMessage(resumeError)}`);
+          } finally {
+            this.transcriptReplayMuted = false;
           }
-          return;
         }
-        throw error;
+        if (!resumed) {
+          const cached = await this.cachedSnapshotFor(sessionId);
+          if (cached) {
+            if (options.background) {
+              this.log.debug(`background session/load failed: ${errorMessage(error)}`);
+              this.activateCachedSession(sessionId, cached);
+            } else {
+              this.log.warn(`session/load failed; using cached transcript: ${errorMessage(error)}`);
+              this.activateCachedSession(sessionId, cached, { warn: true });
+            }
+            return;
+          }
+          throw error;
+        }
       } finally {
         this.transcriptReplayMuted = false;
+      }
+      if (!response) {
+        throw new Error("session/load did not return a session");
       }
       this.closeStreams();
       this.applySessionState(response.modes, response.models, response.configOptions);
@@ -1795,6 +1883,11 @@ export class ChatController implements vscode.Disposable {
     const index = this.openTabIds.indexOf(sessionId);
     if (index < 0) {
       return;
+    }
+    if (this.client?.initializeResult?.agentCapabilities?.sessionCapabilities?.close) {
+      void this.client.closeSession(sessionId).catch((error) => {
+        this.log.debug(`session/close failed: ${errorMessage(error)}`);
+      });
     }
     this.openTabIds.splice(index, 1);
     this.tabMeta.delete(sessionId);
@@ -1825,6 +1918,128 @@ export class ChatController implements vscode.Disposable {
     this.deactivateActiveSession();
   }
 
+  private sessionDeleteSupported(): boolean {
+    if (this.client?.initializeResult?.agentCapabilities?.sessionCapabilities?.delete) {
+      return true;
+    }
+    return this.backend === "grok";
+  }
+
+  private async knownSessionForDelete(sessionId: string): Promise<SessionEntry | undefined> {
+    const fromList = this.sessions.find((entry) => entry.sessionId === sessionId);
+    if (fromList) {
+      return fromList;
+    }
+    if (this.openTabIds.includes(sessionId)) {
+      const meta = this.tabMeta.get(sessionId);
+      return { sessionId, title: meta?.title || `Session ${sessionId.slice(0, 8)}` };
+    }
+    await this.refreshSessions();
+    return this.sessions.find((entry) => entry.sessionId === sessionId);
+  }
+
+  /** Permanently remove a saved session from the agent history list. */
+  // AI-assisted: confirm, close an open tab, then delete through ACP or Grok's extension method
+  async deleteSavedSession(sessionId: string): Promise<void> {
+    if (!sessionId) {
+      return;
+    }
+    const entry = await this.knownSessionForDelete(sessionId);
+    if (!entry) {
+      void vscode.window.showWarningMessage("Grok Build: 找不到要删除的会话。");
+      return;
+    }
+    if (!this.client || !this.sessionDeleteSupported()) {
+      void vscode.window.showWarningMessage("Grok Build: 当前代理不支持删除历史会话。");
+      return;
+    }
+    const choice = await vscode.window.showWarningMessage(
+      `删除会话「${entry.title}」？这会永久删除该会话历史。`,
+      { modal: true },
+      "删除",
+    );
+    if (choice !== "删除") {
+      return;
+    }
+    if (this.openTabIds.includes(sessionId)) {
+      await this.closeSession(sessionId);
+    }
+    try {
+      if (this.client.initializeResult?.agentCapabilities?.sessionCapabilities?.delete) {
+        await this.client.deleteSession(sessionId);
+      } else {
+        await this.client.deleteGrokSession(sessionId);
+      }
+    } catch (error) {
+      if (!(error instanceof RpcError && error.code === -32002)) {
+        this.log.warn(`session delete failed: ${errorMessage(error)}`);
+        void vscode.window.showWarningMessage(`Grok Build: 无法删除会话（${errorMessage(error)}）。`);
+        return;
+      }
+    }
+    await deletePersistedSessionSnapshot(this.context, workspaceSessionKey(), sessionId);
+    await unbindPlansForSession(this.context, sessionId);
+    this.sessions = this.sessions.filter((item) => item.sessionId !== sessionId);
+    this.post({ type: "sessions", sessions: this.sessions });
+    await this.refreshSessions();
+    await this.refreshPlanCatalog();
+  }
+
+  private async closePlanEditorTabs(planPath: string): Promise<void> {
+    const target = path.normalize(planPath);
+    const tabs: (typeof vscode.window.tabGroups.all)[number]["tabs"][number][] = [];
+    for (const group of vscode.window.tabGroups.all) {
+      for (const tab of group.tabs) {
+        const uri = tabInputUri(tab.input);
+        if (uri?.scheme === "file" && path.normalize(uri.fsPath) === target) {
+          tabs.push(tab);
+        }
+      }
+    }
+    if (tabs.length > 0 && typeof vscode.window.tabGroups.close === "function") {
+      await vscode.window.tabGroups.close(tabs);
+    }
+  }
+
+  /** Delete a catalog plan file after path checks and confirmation. */
+  // AI-assisted: delete only recognized plan files that stay inside the catalog directories
+  async deletePlanFile(planPath: string): Promise<void> {
+    const resolved = await resolveDeletablePlanPath(planPath, workspaceCwd());
+    if (!resolved) {
+      void vscode.window.showWarningMessage("Grok Build: 无法删除该计划文件。");
+      return;
+    }
+    let title = path.basename(resolved);
+    try {
+      const raw = await nodeFs.readFile(resolved, "utf8");
+      title = planDisplayTitle(parsePlanFile(raw, title.replace(/\.plan\.md$/u, ""))) || title;
+    } catch {
+      // keep the file name
+    }
+    const choice = await vscode.window.showWarningMessage(
+      `删除计划「${title}」？这会永久删除该计划文件。`,
+      { modal: true },
+      "删除",
+    );
+    if (choice !== "删除") {
+      return;
+    }
+    try {
+      await nodeFs.unlink(resolved);
+    } catch (error) {
+      this.log.warn(`plan delete failed: ${errorMessage(error)}`);
+      void vscode.window.showWarningMessage(`Grok Build: 无法删除计划（${errorMessage(error)}）。`);
+      return;
+    }
+    const uri = vscode.Uri.file(resolved);
+    await unbindPlan(this.context, uri);
+    if (this.activePlanUri === uri.toString()) {
+      this.activePlanUri = undefined;
+    }
+    await this.closePlanEditorTabs(resolved);
+    await this.refreshPlanCatalog();
+  }
+
   /** No open tabs — clear the chat surface without calling `session/new`. */
   private deactivateActiveSession(): void {
     this.enterIdleHome();
@@ -1836,6 +2051,7 @@ export class ChatController implements vscode.Disposable {
     this.title = "New chat";
     this.usage = undefined;
     this.resolvePermissions(null);
+    this.resolveInteractions(null);
     this.resetTranscript();
     this.setBusy(false);
     this.persistSession(null);
@@ -1852,7 +2068,7 @@ export class ChatController implements vscode.Disposable {
     }
     const sessions = await this.refreshSessions();
     if (sessions.length === 0) {
-      void vscode.window.showInformationMessage("Cursor Agent: no saved sessions for this workspace yet.");
+      void vscode.window.showInformationMessage("Grok Build: no saved sessions for this workspace yet.");
       return;
     }
     const picked = await vscode.window.showQuickPick(
@@ -1862,7 +2078,7 @@ export class ChatController implements vscode.Disposable {
         detail: session.sessionId,
         session,
       })),
-      { title: "Resume a Cursor Agent session", placeHolder: "Select a session to load" },
+      { title: "Resume a Grok Build session", placeHolder: "Select a session to load" },
     );
     if (!picked) {
       return;
@@ -1951,20 +2167,28 @@ export class ChatController implements vscode.Disposable {
 
   private applySessionState(
     modes: { currentModeId: string; availableModes: { id: string; name: string; description?: string | null }[] } | undefined,
-    models: { currentModelId: string; availableModels: { modelId: string; name: string }[] } | undefined,
+    models:
+      | {
+          currentModelId: string;
+          availableModels: { modelId: string; name: string; _meta?: { totalContextTokens?: unknown } }[];
+        }
+      | undefined,
     configOptions: SessionConfigOption[] | undefined,
   ): void {
     if (modes) {
       this.mode = modes.currentModeId;
-      this.modes = modes.availableModes.map((mode) => ({
+        this.modes = modes.availableModes.map((mode) => ({
         id: mode.id,
-        name: mode.name,
+        name: displayModeName(mode),
         ...(mode.description ? { description: mode.description } : {}),
       }));
     }
     if (models) {
       this.model = models.currentModelId;
       this.models = models.availableModels.map((model) => ({ modelId: model.modelId, name: model.name }));
+      const current = models.availableModels.find((model) => model.modelId === models.currentModelId);
+      const tokens = current?._meta?.totalContextTokens;
+      this.contextWindowTokens = typeof tokens === "number" && tokens > 0 ? tokens : this.contextWindowTokens;
     }
     this.applyConfigOptions(configOptions);
     this.syncFast();
@@ -2020,8 +2244,10 @@ export class ChatController implements vscode.Disposable {
     if (!client || !this.sessionId) {
       return;
     }
+    const resolved = resolveAdvertisedModeId(modeId, this.modes) ?? modeId;
     const previous = this.mode;
-    this.mode = modeId;
+    this.mode = resolved;
+    modeId = resolved;
     this.patchSession();
     try {
       await client.setMode(this.sessionId, modeId);
@@ -2081,13 +2307,13 @@ export class ChatController implements vscode.Disposable {
     if (error instanceof RpcError && error.code === -32602 && !enabled) {
       if (!nonFastVariantAdvertised(this.model, this.models) && !this.hasFastConfigOption()) {
         return (
-          "Could not turn off Fast: this cursor-agent build only advertises Fast model variants over ACP. " +
+          `Could not turn off Fast: this ${backendLabel(this.backend)} build only advertises Fast model variants over ACP. ` +
           "Try a newer CLI, or use parameterizedModelPicker with a separate fast config option."
         );
       }
     }
     if (error instanceof RpcError && error.code === -32602) {
-      return `Could not switch speed: cursor-agent rejected the request (Invalid params). The CLI may not support changing Fast for this model.`;
+      return `Could not switch speed: ${backendLabel(this.backend)} rejected the request (Invalid params). The CLI may not support changing Fast for this model.`;
     }
     return `Could not switch speed: ${errorMessage(error)}`;
   }
@@ -2099,7 +2325,7 @@ export class ChatController implements vscode.Disposable {
     if (!enabled && !nonFastVariantAdvertised(this.model, this.models) && !this.hasFastConfigOption()) {
       this.addNotice(
         "warn",
-        "This session's model list has no non-Fast variant. cursor-agent may only expose Fast over ACP for this model.",
+        `This session's model list has no non-Fast variant. ${backendLabel(this.backend)} may only expose Fast over ACP for this model.`,
       );
       return;
     }
@@ -2266,12 +2492,27 @@ export class ChatController implements vscode.Disposable {
     }
 
     const generation = ++this.sendGeneration;
-    this.cancelling = false;
     if (this.busy) {
-      // cursor-agent ACP replaces an in-flight turn when a new `session/prompt` arrives.
-      this.resolvePermissions(null);
+      // Stop the in-flight turn before the replacement prompt. A permission
+      // request can reach the client after the follow-up is queued, so keep
+      // answering those requests as cancelled until the previous turn ends.
+      // AI-assisted: follow-up waits until the superseded permission is cancelled.
+      const previousTurn = this.promptIdle;
+      this.cancelling = true;
+      this.supersedeBlockingRequests();
+      try {
+        await client.cancel(sessionId);
+      } catch (error) {
+        this.log.debug(`follow-up cancel failed: ${errorMessage(error)}`);
+      }
+      await Promise.race([previousTurn, delayMs(2000)]);
       this.cancellation?.cancel();
     }
+    this.cancelling = false;
+    let releaseTurn: () => void = () => undefined;
+    this.promptIdle = new Promise<void>((resolve) => {
+      releaseTurn = resolve;
+    });
     this.closeStreams();
     this.setBusy(true);
     const cancellation = new vscode.CancellationTokenSource();
@@ -2297,6 +2538,7 @@ export class ChatController implements vscode.Disposable {
         this.captureActiveSessionSnapshot();
         this.postState();
       }
+      releaseTurn();
     }
   }
 
@@ -2334,7 +2576,7 @@ export class ChatController implements vscode.Disposable {
             this.log.warn(`inline transport error; retrying prompt: ${inline}`);
             continue;
           }
-          this.addNotice("error", `Request failed: ${inline}${retriableAgentTransportHint()}`);
+          this.addNotice("error", `Request failed: ${inline}${retriableAgentTransportHint(this.backend)}`);
           return;
         }
         if (response.stopReason === "cancelled") {
@@ -2346,7 +2588,7 @@ export class ChatController implements vscode.Disposable {
         } else if (response.stopReason === "max_tokens") {
           this.addNotice("warn", "The agent hit its token limit for this turn.");
         }
-        this.applyPromptUsage(response.usage);
+        this.applyPromptUsage(response.usage ?? promptUsageFromMeta(response._meta, this.contextWindowTokens));
         void this.refreshSessions();
         return;
       } catch (error) {
@@ -2366,7 +2608,7 @@ export class ChatController implements vscode.Disposable {
           }
           continue;
         }
-        const hint = retriable ? retriableAgentTransportHint() : "";
+        const hint = retriable ? retriableAgentTransportHint(this.backend) : "";
         this.addNotice("error", `Request failed: ${message}${hint}`);
         return;
       }
@@ -2414,7 +2656,7 @@ export class ChatController implements vscode.Disposable {
       return;
     }
     this.cancelling = true;
-    this.resolvePermissions(null);
+    this.supersedeBlockingRequests();
     await client.cancel(sessionId);
     // If the agent does not acknowledge quickly, drop the local request.
     setTimeout(() => {
@@ -2755,15 +2997,9 @@ export class ChatController implements vscode.Disposable {
         break;
       }
       case "available_commands_update": {
-        const commands = update.availableCommands;
-        if (Array.isArray(commands)) {
-          this.availableCommands = commands
-            .map((command) => command as { name?: unknown; description?: unknown })
-            .filter((command) => typeof command.name === "string")
-            .map((command) => ({
-              name: String(command.name).replace(/^\//, ""),
-              description: String(command.description ?? ""),
-            }));
+        const commands = parseAvailableCommands(update.availableCommands);
+        if (commands.length > 0) {
+          this.availableCommands = commands;
           this.patchSession();
         }
         break;
@@ -2800,6 +3036,7 @@ export class ChatController implements vscode.Disposable {
       case "subagent_update":
       case "session_message":
       case "session_message_chunk":
+        break;
       case "plan_removed": {
         for (const item of [...this.items]) {
           if (item.kind === "plan" || item.kind === "plan_link") {
@@ -3258,7 +3495,7 @@ export class ChatController implements vscode.Disposable {
       return;
     }
     const choice = await vscode.window.showWarningMessage(
-      "Clear all “Always allow / reject” choices saved by Cursor Agent?",
+      "Clear all “Always allow / reject” choices saved by Grok Build?",
       { modal: true },
       "Clear",
     );
@@ -3300,7 +3537,20 @@ export class ChatController implements vscode.Disposable {
     return { outcome: { outcome: "selected", optionId: agentOptionId } };
   }
 
-  private async askPermission(request: RequestPermissionRequest): Promise<RequestPermissionResponse> {
+  private async askPermission(rawRequest: RequestPermissionRequest): Promise<RequestPermissionResponse> {
+    const request: RequestPermissionRequest = {
+      ...rawRequest,
+      options: normalizePermissionOptions(rawRequest.options),
+      toolCall: {
+        ...rawRequest.toolCall,
+        kind: inferToolKind({
+          kind: rawRequest.toolCall.kind,
+          title: rawRequest.toolCall.title,
+          name: rawRequest.toolCall.name,
+          rawInput: rawRequest.toolCall.rawInput,
+        }) as RequestPermissionRequest["toolCall"]["kind"],
+      },
+    };
     if (this.cancelling) {
       // ACP requires clients to answer pending permission requests with `cancelled`
       // once `session/cancel` has been sent.
@@ -3440,6 +3690,12 @@ export class ChatController implements vscode.Disposable {
       this.pendingPermissions.delete(id);
       resolver(null);
     }
+  }
+
+  /** Cancel in-flight permission and interaction requests. */
+  private supersedeBlockingRequests(): void {
+    this.resolvePermissions(null);
+    this.resolveInteractions(null);
   }
 
   /* ----------------------------- contexts ------------------------------- */
@@ -3723,6 +3979,9 @@ export class ChatController implements vscode.Disposable {
       case "closeSession":
         void this.closeSession(message.sessionId);
         break;
+      case "deleteSession":
+        void this.deleteSavedSession(message.sessionId);
+        break;
       case "listSessions":
         void this.refreshSessions();
         break;
@@ -3757,6 +4016,14 @@ export class ChatController implements vscode.Disposable {
       case "permission":
         this.respondPermission(message.id, message.optionId);
         break;
+      case "interaction":
+        this.respondInteraction(message.id, {
+          action: message.action,
+          ...(message.answers ? { answers: message.answers } : {}),
+          ...(message.feedback ? { feedback: message.feedback } : {}),
+          ...(message.content ? { content: message.content } : {}),
+        });
+        break;
       case "refreshPlanCatalog":
         void this.refreshPlanCatalog();
         break;
@@ -3765,6 +4032,9 @@ export class ChatController implements vscode.Disposable {
         break;
       case "openPlan":
         void this.openPlanEditorOnly(message.path);
+        break;
+      case "deletePlan":
+        void this.deletePlanFile(message.path);
         break;
       case "openPlanSession":
         void this.openPlanSessionByPath(message.path);
@@ -3806,7 +4076,7 @@ export class ChatController implements vscode.Disposable {
         this.loadOlderTranscript();
         break;
       case "openSettings":
-        void vscode.commands.executeCommand("workbench.action.openSettings", "@ext:znikot.cursor-agent");
+        void vscode.commands.executeCommand("workbench.action.openSettings", "@ext:znikot.grok-build");
         break;
     }
   }
@@ -3859,7 +4129,7 @@ export class ChatController implements vscode.Disposable {
       );
     } catch (error) {
       this.log.warn(`could not open diff for ${resolved}: ${errorMessage(error)}`);
-      void vscode.window.showWarningMessage(`Cursor Agent: cannot open diff for ${baseName}.`);
+      void vscode.window.showWarningMessage(`Grok Build: cannot open diff for ${baseName}.`);
     }
   }
 
@@ -3915,11 +4185,11 @@ export class ChatController implements vscode.Disposable {
       }
     } catch (error) {
       if (error instanceof Error && error.message === "missing") {
-        void vscode.window.showWarningMessage(`Cursor Agent: file not found (${absolute}).`);
+        void vscode.window.showWarningMessage(`Grok Build: file not found (${absolute}).`);
         return;
       }
       this.log.warn(`could not open ${absolute}: ${errorMessage(error)}`);
-      void vscode.window.showWarningMessage(`Cursor Agent: cannot open ${absolute}.`);
+      void vscode.window.showWarningMessage(`Grok Build: cannot open ${absolute}.`);
     }
   }
 
@@ -3949,6 +4219,7 @@ export class ChatController implements vscode.Disposable {
     }
     this.log.info(`restarting the agent process: ${reason}`);
     this.resolvePermissions(null);
+    this.resolveInteractions(null);
     this.disposeClient();
     this.error = undefined;
     this.postState();
@@ -3963,7 +4234,7 @@ export class ChatController implements vscode.Disposable {
     this.shellOutputChannel.clear();
     this.shellOutputChannel.appendLine(snapshot.output || "(no output captured)");
     if (snapshot.truncated) {
-      this.shellOutputChannel.appendLine("\n… output truncated (see Cursor Agent log for full capture limits).");
+      this.shellOutputChannel.appendLine("\n… output truncated (see Grok Build log for full capture limits).");
     }
     this.shellOutputChannel.show(true);
   }
@@ -3985,11 +4256,270 @@ export class ChatController implements vscode.Disposable {
       this.planUsageRefresh = undefined;
     }
     this.resolvePermissions(null);
+    this.resolveInteractions(null);
     this.cancellation?.dispose();
     this.disposeClient();
     this.shellOutputChannel.dispose();
     this.sinks.clear();
   }
+
+  private async authenticateIfNeeded(client: AcpClient, init: { authMethods?: { id: string }[] }): Promise<void> {
+    if (this.backend !== "grok") {
+      return;
+    }
+    const methods = init.authMethods ?? [];
+    if (!methods.some((method) => method.id === "cached_token")) {
+      return;
+    }
+    try {
+      await client.authenticate("cached_token");
+      this.log.info("authenticated Grok Build with cached_token");
+    } catch (error) {
+      this.log.warn(`Grok cached_token authentication failed: ${errorMessage(error)}`);
+    }
+  }
+
+  private registerInteractionHandlers(client: AcpClient): void {
+    for (const method of ASK_METHODS) {
+      client.onClientRequest(method, (params) => this.handleAskQuestion(params));
+    }
+    for (const method of CREATE_PLAN_METHODS) {
+      client.onClientRequest(method, (params) => this.handleCreatePlan(params));
+    }
+    for (const method of EXIT_PLAN_METHODS) {
+      client.onClientRequest(method, (params) => this.handleExitPlan(params));
+    }
+    for (const method of ELICIT_METHODS) {
+      client.onClientRequest(method, (params) => this.handleElicit(params));
+    }
+  }
+
+  private handleCursorNotice(method: string, params: unknown): void {
+    if (method === "cursor/task") {
+      const record = params && typeof params === "object" ? (params as Record<string, unknown>) : {};
+      const title = typeof record.title === "string" ? record.title : typeof record.description === "string" ? record.description : "Subagent task finished";
+      this.addNotice("info", title);
+      return;
+    }
+    if (method === "cursor/generate_image") {
+      const record = params && typeof params === "object" ? (params as Record<string, unknown>) : {};
+      const pathValue = typeof record.path === "string" ? record.path : typeof record.uri === "string" ? record.uri : "";
+      this.addNotice("info", pathValue ? `Generated image: ${pathValue}` : "The agent generated an image.");
+    }
+  }
+
+  private async handleAskQuestion(params: unknown): Promise<unknown> {
+    const parsed = parseAskQuestionRequest(params);
+    if (!parsed) {
+      return askQuestionResponse("cancelled");
+    }
+    if (this.cancelling) {
+      return askQuestionResponse("cancelled");
+    }
+    const id = nextItemId("question");
+    this.appendItem({
+      kind: "question",
+      id,
+      title: parsed.title,
+      questions: parsed.questions,
+      at: Date.now(),
+    });
+    const reply = await this.waitForInteraction(id);
+    if (!reply || reply.action === "cancelled") {
+      this.patchItem(id, { resolved: { label: "Cancelled" } } as Partial<ChatItem>);
+      return askQuestionResponse("cancelled");
+    }
+    if (reply.action === "skipped") {
+      this.patchItem(id, { resolved: { label: "Skipped" } } as Partial<ChatItem>);
+      return askQuestionResponse("skipped", [], "User skipped questions");
+    }
+    const answers = reply.answers ?? [];
+    this.patchItem(id, { resolved: { label: "Answered" } } as Partial<ChatItem>);
+    return askQuestionResponse("answered", answers);
+  }
+
+  private async handleCreatePlan(params: unknown): Promise<unknown> {
+    const parsed = parseCreatePlanRequest(params);
+    if (!parsed) {
+      return createPlanResponse("cancelled");
+    }
+    return this.presentPlanApproval({
+      title: parsed.name,
+      overview: parsed.overview,
+      plan: parsed.plan,
+      todos: parsed.todos,
+      planUri: parsed.planUri,
+      cursorShape: true,
+    });
+  }
+
+  private async handleExitPlan(params: unknown): Promise<unknown> {
+    const parsed = parseExitPlanRequest(params);
+    let plan = parsed.plan;
+    let planUri = parsed.planUri;
+    if (!plan && this.sessionId) {
+      const found = await findGrokPlanForSession(this.sessionId);
+      if (found) {
+        planUri = found;
+        try {
+          plan = await nodeFs.readFile(found, "utf8");
+        } catch {
+          plan = "";
+        }
+      }
+    }
+    const result = await this.presentPlanApproval({
+      title: parsed.title,
+      plan,
+      todos: [],
+      planUri,
+      cursorShape: false,
+    });
+    return result;
+  }
+
+  private async presentPlanApproval(input: {
+    title: string;
+    overview?: string;
+    plan: string;
+    todos: { id: string; content: string; status: string }[];
+    planUri?: string;
+    cursorShape: boolean;
+  }): Promise<unknown> {
+    if (this.cancelling) {
+      return input.cursorShape ? createPlanResponse("cancelled") : exitPlanResponse("quit");
+    }
+    const id = nextItemId("plan_approval");
+    this.appendItem({
+      kind: "plan_approval",
+      id,
+      title: input.title,
+      plan: input.plan,
+      todos: input.todos,
+      ...(input.overview ? { overview: input.overview } : {}),
+      ...(input.planUri ? { planUri: input.planUri } : {}),
+      at: Date.now(),
+    });
+    if (input.planUri) {
+      void this.onPlanFileLinked(input.planUri.replace(/^file:\/\//, ""), true);
+    }
+    const reply = await this.waitForInteraction(id);
+    if (!reply || reply.action === "cancelled") {
+      this.patchItem(id, { resolved: { label: "Cancelled" } } as Partial<ChatItem>);
+      return input.cursorShape ? createPlanResponse("cancelled") : exitPlanResponse("quit");
+    }
+    if (reply.action === "rejected" || reply.action === "revise") {
+      this.patchItem(id, { resolved: { label: "Changes requested" } } as Partial<ChatItem>);
+      return input.cursorShape
+        ? createPlanResponse("rejected", { reason: reply.feedback ?? "User requested changes" })
+        : exitPlanResponse("revise", reply.feedback);
+    }
+    this.patchItem(id, { resolved: { label: "Accepted" } } as Partial<ChatItem>);
+    return input.cursorShape
+      ? createPlanResponse("accepted", input.planUri ? { planUri: input.planUri } : {})
+      : exitPlanResponse("approve");
+  }
+
+  private async handleElicit(params: unknown): Promise<unknown> {
+    const parsed = parseElicitRequest(params);
+    if (!parsed) {
+      return elicitResponse("cancel");
+    }
+    if (this.cancelling) {
+      return elicitResponse("cancel");
+    }
+    const id = nextItemId("elicit");
+    this.appendItem({
+      kind: "elicitation",
+      id,
+      message: parsed.message,
+      mode: parsed.mode,
+      fields: parsed.fields,
+      ...(parsed.url ? { url: parsed.url } : {}),
+      at: Date.now(),
+    });
+    const reply = await this.waitForInteraction(id);
+    if (!reply || reply.action === "cancelled") {
+      this.patchItem(id, { resolved: { label: "Cancelled" } } as Partial<ChatItem>);
+      return elicitResponse("cancel");
+    }
+    if (reply.action === "decline") {
+      this.patchItem(id, { resolved: { label: "Declined" } } as Partial<ChatItem>);
+      return elicitResponse("decline");
+    }
+    this.patchItem(id, { resolved: { label: "Submitted" } } as Partial<ChatItem>);
+    return elicitResponse("accept", reply.content);
+  }
+
+  private waitForInteraction(id: string): Promise<InteractionReply | null> {
+    return new Promise((resolve) => {
+      this.pendingInteractions.set(id, resolve);
+    });
+  }
+
+  private respondInteraction(id: string, reply: InteractionReply): void {
+    const resolver = this.pendingInteractions.get(id);
+    if (!resolver) {
+      return;
+    }
+    this.pendingInteractions.delete(id);
+    resolver(reply);
+  }
+
+  private resolveInteractions(reply: InteractionReply | null): void {
+    for (const [id, resolver] of this.pendingInteractions) {
+      this.pendingInteractions.delete(id);
+      resolver(reply);
+    }
+  }
+}
+
+function promptUsageFromMeta(
+  meta: Record<string, unknown> | undefined,
+  contextWindow?: number,
+): { used?: number; size?: number; inputTokens?: number; outputTokens?: number } | undefined {
+  if (!meta) {
+    return undefined;
+  }
+  const usage = (meta.usage ?? meta.tokenUsage ?? meta) as Record<string, unknown>;
+  const input =
+    typeof usage.inputTokens === "number"
+      ? usage.inputTokens
+      : typeof usage.input_tokens === "number"
+        ? usage.input_tokens
+        : typeof meta.inputTokens === "number"
+          ? meta.inputTokens
+          : undefined;
+  const output =
+    typeof usage.outputTokens === "number"
+      ? usage.outputTokens
+      : typeof usage.output_tokens === "number"
+        ? usage.output_tokens
+        : typeof meta.outputTokens === "number"
+          ? meta.outputTokens
+          : undefined;
+  const total =
+    typeof usage.totalTokens === "number"
+      ? usage.totalTokens
+      : typeof meta.totalTokens === "number"
+        ? meta.totalTokens
+        : undefined;
+  const used =
+    typeof usage.used === "number"
+      ? usage.used
+      : total ?? (input !== undefined && output !== undefined ? input + output : undefined);
+  const size =
+    typeof usage.size === "number"
+      ? usage.size
+      : typeof usage.contextSize === "number"
+        ? usage.contextSize
+        : typeof usage.context_window === "number"
+          ? usage.context_window
+          : contextWindow;
+  if (used === undefined && size === undefined) {
+    return undefined;
+  }
+  return { used, size, inputTokens: input, outputTokens: output };
 }
 
 function languageForPath(filePath: string): string {

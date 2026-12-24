@@ -38,6 +38,7 @@
 .codicon-search:before { content: "\ea6d"; }
 .codicon-terminal:before { content: "\ea85"; }
 .codicon-close:before { content: "\ea76"; }
+.codicon-trash:before { content: "\ea81"; }
 .codicon-go-to-file:before { content: "\ea94"; }
 .codicon-copy:before { content: "\ebcc"; }
 .codicon-book:before { content: "\eaa4"; }
@@ -180,6 +181,44 @@ body {
   box-sizing: border-box;
   max-width: 100%;
   min-width: 0;
+}
+
+/* AI-assisted: history rows keep the title ellipsis and a trailing delete button */
+#sessionMenu .session-menu-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+}
+
+.session-menu-row-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.history-delete-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  margin: 0;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--vscode-icon-foreground);
+  cursor: pointer;
+  opacity: 0.75;
+}
+
+.history-delete-btn:hover {
+  background: var(--vscode-toolbar-hoverBackground);
+  opacity: 1;
 }
 
 .session-tabs {
@@ -741,6 +780,10 @@ button.link-btn:hover {
   cursor: pointer;
 }
 
+.session-home-list-row-deletable {
+  grid-template-columns: 18px 1fr 22px;
+}
+
 .session-home-list-row:hover {
   background: var(--vscode-list-hoverBackground);
 }
@@ -787,6 +830,10 @@ button.link-btn:hover {
 
 .session-home-list-row:hover .session-home-list-chevron {
   opacity: 0.7;
+}
+
+.session-home-list-row-deletable .session-home-list-chevron {
+  display: none;
 }
 
 .session-home-list-empty {
@@ -1909,6 +1956,36 @@ details.tool > summary::-webkit-details-marker {
 .resolved {
   font-size: 12px;
   color: var(--vscode-descriptionForeground);
+}
+
+.question-block,
+.elicit-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 6px 0;
+  font-size: 12px;
+}
+
+.question-option {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.plan-approval-body {
+  max-height: 180px;
+}
+
+.plan-approval-todos {
+  margin: 0 0 6px;
+  padding-left: 18px;
+  font-size: 12px;
+}
+
+.interact-btn.allow_once {
+  background: var(--vscode-button-background);
+  color: var(--vscode-button-foreground);
 }
 
 /* ------------------------------- composer ------------------------------- */

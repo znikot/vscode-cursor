@@ -69,7 +69,7 @@ const html = `<!DOCTYPE html><html><body>
               contenteditable="true"
               role="textbox"
               aria-multiline="true"
-              data-placeholder="Ask Cursor…"
+              data-placeholder="Ask Grok Build…"
             ></div>
           </div>
         </div>
@@ -344,6 +344,75 @@ test("clicking a permission option reports the choice", async () => {
   const allow = transcript.querySelector<HTMLButtonElement>(".perm-btn.allow_once")!;
   allow.click();
   assert.deepEqual(posted.at(-1), { type: "permission", id: "p1", optionId: "allow" });
+});
+
+test("question, plan approval and elicitation cards can be answered", async () => {
+  host({
+    type: "item.add",
+    item: {
+      kind: "question",
+      id: "q-card",
+      title: "Pick a path",
+      questions: [
+        {
+          id: "q1",
+          prompt: "Which file?",
+          allowMultiple: false,
+          options: [
+            { id: "a", label: "A" },
+            { id: "b", label: "B" },
+          ],
+        },
+      ],
+      at: 20,
+    },
+  });
+  host({
+    type: "item.add",
+    item: {
+      kind: "plan_approval",
+      id: "plan-card",
+      title: "Ship it",
+      plan: "# Plan\nDo the work",
+      todos: [{ id: "t1", content: "Write tests", status: "pending" }],
+      at: 21,
+    },
+  });
+  host({
+    type: "item.add",
+    item: {
+      kind: "elicitation",
+      id: "elicit-card",
+      message: "Token required",
+      mode: "form",
+      fields: [{ name: "token", title: "Token", type: "string", required: true }],
+      at: 22,
+    },
+  });
+  await tick();
+
+  const question = transcript.querySelector<HTMLElement>(".item-question")!;
+  question.querySelector<HTMLInputElement>('input[value="b"]')!.checked = true;
+  question.querySelector<HTMLButtonElement>('.interact-btn[data-action="answered"]')!.click();
+  assert.deepEqual(posted.at(-1), {
+    type: "interaction",
+    id: "q-card",
+    action: "answered",
+    answers: [{ questionId: "q1", selectedOptionIds: ["b"] }],
+  });
+
+  transcript.querySelector<HTMLButtonElement>('.item-plan-approval .interact-btn[data-action="accepted"]')!.click();
+  assert.deepEqual(posted.at(-1), { type: "interaction", id: "plan-card", action: "accepted" });
+
+  const elicit = transcript.querySelector<HTMLElement>(".item-elicitation")!;
+  elicit.querySelector<HTMLInputElement>('[data-field="token"]')!.value = "secret";
+  elicit.querySelector<HTMLButtonElement>('.interact-btn[data-action="accept"]')!.click();
+  assert.deepEqual(posted.at(-1), {
+    type: "interaction",
+    id: "elicit-card",
+    action: "accept",
+    content: { token: "secret" },
+  });
 });
 
 test("sending a message posts the prompt and clears the composer", async () => {
@@ -1082,8 +1151,12 @@ test("idle home hides the composer and shows usage with recent sessions", async 
   assert.equal(rows.length, 3, "new session row plus two history rows");
   (rows[0] as HTMLButtonElement).click();
   assert.deepEqual(posted.at(-1), { type: "newSession" });
-  (rows[1] as HTMLButtonElement).click();
+  (rows[1] as HTMLElement).click();
   assert.deepEqual(posted.at(-1), { type: "loadSession", sessionId: "session-a", forceReload: true });
+  const homeDelete = rows[1]!.querySelector<HTMLButtonElement>(".history-delete-btn");
+  assert.ok(homeDelete, "idle home history rows include a delete button");
+  homeDelete.click();
+  assert.deepEqual(posted.at(-1), { type: "deleteSession", sessionId: "session-a" });
   document.querySelector<HTMLButtonElement>("#sessionHomeSettings")!.click();
   assert.deepEqual(posted.at(-1), { type: "openSettings" });
 });
@@ -1109,10 +1182,11 @@ test("history and plan dropdown rows expose the full title on hover", async () =
   });
   await tick();
 
-  const historyRows = [...document.querySelectorAll<HTMLElement>("#sessionMenu .menu-row")];
-  const historyRow = historyRows.find((row) => row.textContent === longSessionTitle);
-  assert.ok(historyRow, "history dropdown lists the long session title");
-  assert.equal(historyRow.title, longSessionTitle, "history row tooltip is the full title");
+  const historyTitle = [...document.querySelectorAll<HTMLElement>("#sessionMenu .session-menu-row-title")].find(
+    (title) => title.textContent === longSessionTitle,
+  );
+  assert.ok(historyTitle, "history dropdown lists the long session title");
+  assert.equal(historyTitle.title, longSessionTitle, "history row tooltip is the full title");
 
   const homeTitle = [...document.querySelectorAll<HTMLElement>("#sessionHomeRecentList .session-home-list-title")].find(
     (title) => title.textContent === longSessionTitle,
@@ -1133,6 +1207,10 @@ test("history and plan dropdown rows expose the full title on hover", async () =
   assert.ok(planTitle, "plan dropdown lists the plan title");
   assert.equal(planTitle.textContent, longPlanTitle);
   assert.equal(planTitle.getAttribute("title"), longPlanTitle, "plan title tooltip is the full title");
+  assert.ok(
+    document.querySelector("#planMenu .history-delete-btn"),
+    "plan dropdown rows include a delete button",
+  );
 
   const css = await import("node:fs/promises").then((fs) =>
     fs.readFile(path.join(process.cwd(), "src", "webview", "style.css"), "utf8"),
@@ -1145,4 +1223,48 @@ test("history and plan dropdown rows expose the full title on hover", async () =
   const planTitleRule = /\.plan-menu-row-title\s*\{([^}]*)\}/.exec(css)?.[1] ?? "";
   assert.match(planTitleRule, /text-overflow:\s*ellipsis/);
   assert.match(planTitleRule, /white-space:\s*nowrap/);
+});
+
+// AI-assisted: delete buttons on history and plan rows post delete messages without opening the item
+test("history and plan delete buttons post delete messages", async () => {
+  host({
+    type: "state",
+    state: {
+      session: emptySession,
+      busy: false,
+      contexts: [],
+      sessions: [{ sessionId: "session-del", title: "Delete me" }],
+      connecting: false,
+      compactChat: false,
+      openTabs: [],
+      items: [],
+    },
+  });
+  await tick();
+
+  const sessionsButton = document.querySelector<HTMLButtonElement>("#sessionsButton")!;
+  if (document.querySelector("#sessionMenu")!.classList.contains("hidden")) {
+    sessionsButton.click();
+  }
+  await tick();
+  const sessionDelete = document.querySelector<HTMLButtonElement>("#sessionMenu .history-delete-btn");
+  assert.ok(sessionDelete, "history dropdown rows include a delete button");
+  sessionDelete.click();
+  assert.deepEqual(posted.at(-1), { type: "deleteSession", sessionId: "session-del" });
+
+  const plansButton = document.querySelector<HTMLButtonElement>("#plansButton")!;
+  if (document.querySelector("#planMenu")!.classList.contains("hidden")) {
+    plansButton.click();
+  }
+  host({
+    type: "planCatalog",
+    catalog: {
+      recent: [{ uri: "/tmp/demo.plan.md", name: "Demo plan", mtimeMs: 1, scope: "workspace" }],
+    },
+  });
+  await tick();
+  const planDelete = document.querySelector<HTMLButtonElement>("#planMenu .history-delete-btn");
+  assert.ok(planDelete, "plan dropdown rows include a delete button");
+  planDelete.click();
+  assert.deepEqual(posted.at(-1), { type: "deletePlan", path: "/tmp/demo.plan.md" });
 });

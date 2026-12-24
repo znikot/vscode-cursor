@@ -68,8 +68,20 @@ export function isCursorPlanUri(fsPath: string): boolean {
   return normalized.includes("/.cursor/plans/") && normalized.endsWith(".plan.md");
 }
 
+/** Grok Build writes the active plan to `~/.grok/sessions/<cwd>/<session>/plan.md`. */
+// AI-assisted: recognize Grok session plan files alongside Cursor plan files
+export function isGrokSessionPlanUri(fsPath: string): boolean {
+  const normalized = fsPath.replace(/\\/g, "/");
+  return /\/\.grok\/sessions\/.+\/plan\.md$/u.test(normalized);
+}
+
+export function isRecognizedPlanUri(fsPath: string): boolean {
+  return isCursorPlanUri(fsPath) || isGrokSessionPlanUri(fsPath);
+}
+
 export function isPlanMarkdownPath(fsPath: string): boolean {
-  return fsPath.replace(/\\/g, "/").endsWith(".plan.md");
+  const normalized = fsPath.replace(/\\/g, "/");
+  return normalized.endsWith(".plan.md") || isGrokSessionPlanUri(normalized);
 }
 
 function stripLeadingHtmlComment(text: string): string {

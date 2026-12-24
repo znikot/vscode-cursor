@@ -37,6 +37,7 @@ export interface AcpClientOptions {
 }
 
 type PermissionHandler = (request: RequestPermissionRequest) => Promise<RequestPermissionResponse>;
+type ClientRequestHandler = (params: unknown) => Promise<unknown> | unknown;
 
 /** First `session/new` in a large workspace can take several minutes while Cursor indexes. */
 export const SESSION_NEW_TIMEOUT_MS = 300_000;
@@ -56,6 +57,8 @@ export class AcpClient {
   private readonly terminals = new TerminalManager();
   private readonly updateListeners: ((envelope: SessionUpdateEnvelope) => void)[] = [];
   private readonly cursorUpdateTodosListeners: ((params: unknown) => void)[] = [];
+  private readonly cursorNoticeListeners: ((method: string, params: unknown) => void)[] = [];
+  private readonly clientRequestHandlers = new Map<string, ClientRequestHandler>();
   private readonly recentOutput: string[] = [];
   private readonly exitListeners: (() => void)[] = [];
   private permissionHandler: PermissionHandler | undefined;
@@ -148,6 +151,12 @@ export class AcpClient {
         }
         return;
       }
+      if (method === "cursor/task" || method === "cursor/generate_image" || method === "x.ai/mcp/elicit_completed") {
+        for (const listener of this.cursorNoticeListeners) {
+          listener(method, params);
+        }
+        return;
+      }
       this.options.log("debug", `unhandled agent notification: ${method}`);
     });
 
@@ -180,6 +189,16 @@ export class AcpClient {
     this.cursorUpdateTodosListeners.push(listener);
   }
 
+  onCursorNotice(listener: (method: string, params: unknown) => void): void {
+    this.cursorNoticeListeners.push(listener);
+  }
+
+  /** Register a blocking client method. Unknown methods still return Method not supported. */
+  onClientRequest(method: string, handler: ClientRequestHandler): void {
+    this.clientRequestHandlers.set(method, handler);
+    this.connection.onRequest(method, handler);
+  }
+
   onExit(listener: () => void): void {
     this.exitListeners.push(listener);
   }
@@ -196,6 +215,7 @@ export class AcpClient {
         clientCapabilities: {
           fs: { readTextFile: true, writeTextFile: true },
           terminal: true,
+          elicitation: { form: {}, url: {} },
           _meta: { parameterizedModelPicker: true },
         },
         clientInfo: this.options.clientInfo,
@@ -215,6 +235,39 @@ export class AcpClient {
       { cwd, mcpServers: [] },
       { timeoutMs: SESSION_NEW_TIMEOUT_MS },
     );
+  }
+
+  async resumeSession(
+    sessionId: string,
+    cwd: string,
+    options: { token?: RequestOptions["token"] } = {},
+  ): Promise<LoadSessionResponse> {
+    return this.connection.request<LoadSessionResponse>(
+      "session/resume",
+      { sessionId, cwd, mcpServers: [] },
+      { timeoutMs: SESSION_LOAD_TIMEOUT_MS, token: options.token },
+    );
+  }
+
+  async closeSession(sessionId: string): Promise<void> {
+    await this.connection.request("session/close", { sessionId }, { timeoutMs: 10_000 });
+  }
+
+  // AI-assisted: standard ACP session delete when the agent advertises sessionCapabilities.delete
+  async deleteSession(sessionId: string): Promise<void> {
+    await this.connection.request("session/delete", { sessionId }, { timeoutMs: 20_000 });
+  }
+
+  // AI-assisted: Grok Build 2.0.25 deletes history through the _x.ai/session/delete extension method
+  async deleteGrokSession(sessionId: string): Promise<void> {
+    const result = await this.connection.request<{ success?: boolean }>(
+      "_x.ai/session/delete",
+      { sessionId },
+      { timeoutMs: 20_000 },
+    );
+    if (result?.success === false) {
+      throw new Error("Grok Build could not delete the session.");
+    }
   }
 
   async loadSession(

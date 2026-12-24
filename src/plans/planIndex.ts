@@ -61,14 +61,68 @@ export function workspacePlansDir(workspaceRoot: string | undefined): string | u
   return path.join(workspaceRoot, ".cursor", "plans");
 }
 
+export function grokSessionsDir(): string {
+  return path.join(os.homedir(), ".grok", "sessions");
+}
+
+/** Grok stores one `plan.md` per session directory. */
+// AI-assisted: list Grok session plan.md files for the plan menu
+export async function listGrokSessionPlans(): Promise<PlanCatalogEntry[]> {
+  const root = grokSessionsDir();
+  let cwdDirs: string[];
+  try {
+    cwdDirs = await nodeFs.readdir(root);
+  } catch {
+    return [];
+  }
+  const entries: PlanCatalogEntry[] = [];
+  for (const cwdName of cwdDirs) {
+    const cwdDir = path.join(root, cwdName);
+    let sessionDirs: string[];
+    try {
+      sessionDirs = await nodeFs.readdir(cwdDir);
+    } catch {
+      continue;
+    }
+    for (const sessionId of sessionDirs) {
+      const full = path.join(cwdDir, sessionId, "plan.md");
+      try {
+        const stat = await nodeFs.stat(full);
+        if (!stat.isFile()) {
+          continue;
+        }
+        const text = await nodeFs.readFile(full, "utf8");
+        const doc = parsePlanFile(text, sessionId.slice(0, 8));
+        entries.push({
+          uri: full,
+          name: planDisplayTitle(doc) === "Plan" ? `Plan ${sessionId.slice(0, 8)}` : planDisplayTitle(doc),
+          mtimeMs: stat.mtimeMs,
+          scope: "home",
+        });
+      } catch {
+        // skip missing plan files
+      }
+    }
+  }
+  entries.sort((a, b) => b.mtimeMs - a.mtimeMs);
+  return entries;
+}
+
+export async function findGrokPlanForSession(sessionId: string): Promise<string | undefined> {
+  const plans = await listGrokSessionPlans();
+  const suffix = `${path.sep}${sessionId}${path.sep}plan.md`;
+  return plans.find((entry) => entry.uri.endsWith(suffix) || entry.uri.includes(`/${sessionId}/plan.md`))?.uri;
+}
+
 export async function scanPlanCatalog(workspaceRoot: string | undefined): Promise<{
   workspace: PlanCatalogEntry[];
   home: PlanCatalogEntry[];
 }> {
   const workspaceDir = workspacePlansDir(workspaceRoot);
-  const [workspace, home] = await Promise.all([
+  const [workspace, home, grok] = await Promise.all([
     workspaceDir ? listPlanDir(workspaceDir, "workspace") : Promise.resolve([]),
     listPlanDir(homePlansDir(), "home"),
+    listGrokSessionPlans(),
   ]);
-  return { workspace, home };
+  return { workspace, home: [...home, ...grok].sort((a, b) => b.mtimeMs - a.mtimeMs) };
 }

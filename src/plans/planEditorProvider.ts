@@ -116,7 +116,7 @@ export class PlanEditorProvider implements vscode.CustomTextEditorProvider {
   <link rel="stylesheet" href="${katexStyleUri}" />
   <link rel="stylesheet" href="${styleUri}" />
   <style>@font-face{font-family:codicon;font-display:block;src:url("${fontUri}") format("truetype");}</style>
-  <title>Cursor Plan</title>
+  <title>Grok Build Plan</title>
 </head>
 <body class="${bodyClass}">
   <header class="plan-editor-toolbar">

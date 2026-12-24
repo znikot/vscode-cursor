@@ -1,9 +1,10 @@
 import * as nodeFs from "node:fs/promises";
 import * as path from "node:path";
 import * as vscode from "vscode";
-import { parsePlanFile, planDisplayTitle } from "./planFileFormat.ts";
+import { isRecognizedPlanUri, parsePlanFile, planDisplayTitle } from "./planFileFormat.ts";
 import {
   homePlansDir,
+  listGrokSessionPlans,
   mergeRecentPlans,
   type PlanCatalogEntry,
   workspacePlansDir,
@@ -15,11 +16,12 @@ export { mergeRecentPlans, PLAN_RECENT_LIMIT } from "./planIndex.ts";
 async function entryFromPath(full: string, scope: PlanCatalogEntry["scope"]): Promise<PlanCatalogEntry | undefined> {
   try {
     const stat = await nodeFs.stat(full);
-    if (!stat.isFile() || !full.endsWith(".plan.md")) {
+    if (!stat.isFile() || !isRecognizedPlanUri(full)) {
       return undefined;
     }
     const text = await nodeFs.readFile(full, "utf8");
-    const doc = parsePlanFile(text, path.basename(full).replace(/\.plan\.md$/u, ""));
+    const base = path.basename(full);
+    const doc = parsePlanFile(text, base === "plan.md" ? "Plan" : base.replace(/\.plan\.md$/u, ""));
     return {
       uri: full,
       name: planDisplayTitle(doc),
@@ -78,6 +80,10 @@ async function allPlanEntries(workspaceRoot: string | undefined): Promise<PlanCa
     }
   } catch {
     // no home plans dir
+  }
+
+  for (const entry of await listGrokSessionPlans()) {
+    add(entry);
   }
 
   return [...byUri.values()];

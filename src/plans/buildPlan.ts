@@ -14,7 +14,7 @@ export async function executeBuildPlan(controller: ChatController, planUri: vsco
     sessionId = controller.currentSessionId;
   }
   if (!sessionId) {
-    void vscode.window.showErrorMessage("Cursor Agent: could not start a session for Build.");
+    void vscode.window.showErrorMessage("Grok Build: could not start a session for Build.");
     return;
   }
   await bindPlanSession(controller.extensionContext, planUri, sessionId);

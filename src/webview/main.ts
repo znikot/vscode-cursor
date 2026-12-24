@@ -284,7 +284,7 @@ function usageDetailLines(usage: SessionUsage | undefined): string[] {
   if (!usage) {
     return [
       "用量暂不可用",
-      "套餐用量需本机已登录 Cursor；会话上下文需 cursor-agent 通过 ACP 上报 usage_update。",
+      "套餐用量需本机已登录当前 CLI；会话上下文需智能体通过 ACP 上报用量。",
     ];
   }
   const ratio = Math.min(1, Math.max(0, usage.used / usage.size));
@@ -454,15 +454,42 @@ function renderSessionHomeUsage(usage: SessionUsage | undefined): void {
     .join("<br />")}</p>`;
 }
 
+function createHistoryDeleteButton(label: string, onDelete: () => void): HTMLButtonElement {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "ghost history-delete-btn";
+  button.title = label;
+  button.setAttribute("aria-label", label);
+  button.innerHTML = `<span class="codicon codicon-trash" aria-hidden="true"></span>`;
+  button.addEventListener("click", (event) => {
+    event.stopPropagation();
+    onDelete();
+  });
+  return button;
+}
+
+// AI-assisted: idle-home history rows keep a separate delete control so opening a session stays a row click
 function createSessionHomeListRow(options: {
   icon: string;
   title: string;
   subtitle?: string;
   action?: string;
   onClick: () => void;
-}): HTMLButtonElement {
-  const row = document.createElement("button");
-  row.type = "button";
+  onDelete?: () => void;
+}): HTMLElement {
+  const row = document.createElement(options.onDelete ? "div" : "button");
+  if (!options.onDelete) {
+    (row as HTMLButtonElement).type = "button";
+  } else {
+    row.tabIndex = 0;
+    row.addEventListener("keydown", (event) => {
+      const key = (event as KeyboardEvent).key;
+      if (key === "Enter" || key === " ") {
+        event.preventDefault();
+        options.onClick();
+      }
+    });
+  }
   row.className = "session-home-list-row";
   row.setAttribute("role", "listitem");
   if (options.action) {
@@ -475,6 +502,10 @@ function createSessionHomeListRow(options: {
       ${options.subtitle ? `<span class="session-home-list-sub">${escapeHtml(options.subtitle)}</span>` : ""}
     </span>
     <span class="session-home-list-chevron codicon codicon-chevron-right" aria-hidden="true"></span>`;
+  if (options.onDelete) {
+    row.classList.add("session-home-list-row-deletable");
+    row.appendChild(createHistoryDeleteButton("删除会话", options.onDelete));
+  }
   row.addEventListener("click", options.onClick);
   return row;
 }
@@ -508,6 +539,7 @@ function renderSessionHomeRecent(): void {
         title: entry.title,
         subtitle: formatSessionUpdatedAt(entry.updatedAt) || undefined,
         onClick: () => post({ type: "loadSession", sessionId: entry.sessionId, forceReload: true }),
+        onDelete: () => post({ type: "deleteSession", sessionId: entry.sessionId }),
       }),
     );
   }
@@ -604,7 +636,13 @@ function renderPlanMenu(): void {
       closePlanMenu();
     });
 
-    actions.append(openPlanBtn, openSessionBtn);
+    // AI-assisted: plan history rows can delete the plan file without opening it
+    const deletePlanBtn = createHistoryDeleteButton("删除计划", () => {
+      post({ type: "deletePlan", path: entry.uri });
+    });
+    deletePlanBtn.classList.add("plan-menu-icon-btn");
+
+    actions.append(openPlanBtn, openSessionBtn, deletePlanBtn);
     row.append(text, actions);
     planMenuList.appendChild(row);
   }
@@ -921,6 +959,131 @@ function startModeSwitchCountdown(element: HTMLElement, itemId: string, expiresA
   modeSwitchTimers.set(itemId, setInterval(tick, 250));
 }
 
+function renderQuestionCard(item: Extract<ChatItem, { kind: "question" }>): string {
+  if (item.resolved) {
+    return `<div class="permission"><div class="permission-title">${escapeHtml(item.title)}</div><span class="resolved">${escapeHtml(item.resolved.label)}</span></div>`;
+  }
+  const questions = item.questions
+    .map((question) => {
+      const inputType = question.allowMultiple ? "checkbox" : "radio";
+      const options = question.options
+        .map(
+          (option) =>
+            `<label class="question-option"><input type="${inputType}" name="${escapeHtml(item.id)}-${escapeHtml(question.id)}" value="${escapeHtml(option.id)}" /> ${escapeHtml(option.label)}</label>`,
+        )
+        .join("");
+      return `<div class="question-block" data-question-id="${escapeHtml(question.id)}"><div class="question-prompt">${escapeHtml(question.prompt)}</div>${options}</div>`;
+    })
+    .join("");
+  return `<div class="permission question-card">
+    <div class="permission-title">${escapeHtml(item.title)}</div>
+    ${questions}
+    <div class="permission-actions">
+      <button type="button" class="interact-btn" data-action="answered">提交</button>
+      <button type="button" class="interact-btn" data-action="skipped">跳过</button>
+      <button type="button" class="interact-btn" data-action="cancelled">取消</button>
+    </div>
+  </div>`;
+}
+
+function renderPlanApprovalCard(item: Extract<ChatItem, { kind: "plan_approval" }>): string {
+  if (item.resolved) {
+    return `<div class="permission"><div class="permission-title">${escapeHtml(item.title)}</div><span class="resolved">${escapeHtml(item.resolved.label)}</span></div>`;
+  }
+  const preview = item.plan.trim().slice(0, 1200);
+  const todos = item.todos
+    .map((todo) => `<li class="${escapeHtml(todo.status)}">${escapeHtml(todo.content)}</li>`)
+    .join("");
+  const open = item.planUri
+    ? `<button type="button" class="ghost open-plan-uri" data-plan-uri="${escapeHtml(item.planUri)}" title="打开计划" aria-label="打开计划"><span class="codicon codicon-go-to-file" aria-hidden="true"></span></button>`
+    : "";
+  return `<div class="permission plan-approval-card">
+    <div class="permission-title">${escapeHtml(item.title)}${open}</div>
+    ${item.overview ? `<p class="permission-detail">${escapeHtml(item.overview)}</p>` : ""}
+    ${preview ? `<pre class="permission-detail plan-approval-body">${escapeHtml(preview)}</pre>` : ""}
+    ${todos ? `<ul class="plan-approval-todos">${todos}</ul>` : ""}
+    <div class="permission-actions">
+      <button type="button" class="interact-btn allow_once" data-action="accepted">接受</button>
+      <button type="button" class="interact-btn" data-action="rejected">要求修改</button>
+      <button type="button" class="interact-btn" data-action="cancelled">取消</button>
+    </div>
+  </div>`;
+}
+
+function renderElicitationCard(item: Extract<ChatItem, { kind: "elicitation" }>): string {
+  if (item.resolved) {
+    return `<div class="permission"><div class="permission-title">${escapeHtml(item.message)}</div><span class="resolved">${escapeHtml(item.resolved.label)}</span></div>`;
+  }
+  const fields = item.fields
+    .map((field) => {
+      if (field.enumValues && field.enumValues.length > 0) {
+        const options = field.enumValues
+          .map((value) => `<option value="${escapeHtml(value)}">${escapeHtml(value)}</option>`)
+          .join("");
+        return `<label class="elicit-field">${escapeHtml(field.title)}<select data-field="${escapeHtml(field.name)}">${options}</select></label>`;
+      }
+      if (field.type === "boolean") {
+        return `<label class="elicit-field"><input type="checkbox" data-field="${escapeHtml(field.name)}" /> ${escapeHtml(field.title)}</label>`;
+      }
+      const inputType = field.type === "number" || field.type === "integer" ? "number" : "text";
+      return `<label class="elicit-field">${escapeHtml(field.title)}<input type="${inputType}" data-field="${escapeHtml(field.name)}" ${field.required ? "required" : ""} /></label>`;
+    })
+    .join("");
+  const url = item.url
+    ? `<button type="button" class="ghost" data-href="${escapeHtml(item.url)}">打开链接</button>`
+    : "";
+  return `<div class="permission elicitation-card">
+    <div class="permission-title">${escapeHtml(item.message)}</div>
+    ${url}
+    ${fields}
+    <div class="permission-actions">
+      <button type="button" class="interact-btn allow_once" data-action="accept">提交</button>
+      <button type="button" class="interact-btn" data-action="decline">拒绝</button>
+      <button type="button" class="interact-btn" data-action="cancelled">取消</button>
+    </div>
+  </div>`;
+}
+
+function postInteraction(item: HTMLElement, action: string): void {
+  const id = item.dataset.id;
+  if (!id) {
+    return;
+  }
+  if (item.classList.contains("item-question") && action === "answered") {
+    const answers: { questionId: string; selectedOptionIds: string[] }[] = [];
+    for (const block of item.querySelectorAll<HTMLElement>(".question-block")) {
+      const questionId = block.dataset.questionId;
+      if (!questionId) {
+        continue;
+      }
+      const selected = [...block.querySelectorAll<HTMLInputElement>("input:checked")].map((input) => input.value);
+      answers.push({ questionId, selectedOptionIds: selected });
+    }
+    post({ type: "interaction", id, action, answers });
+    return;
+  }
+  if (item.classList.contains("item-elicitation") && action === "accept") {
+    const content: Record<string, unknown> = {};
+    for (const field of item.querySelectorAll<HTMLInputElement | HTMLSelectElement>("[data-field]")) {
+      const name = field.dataset.field;
+      if (!name) {
+        continue;
+      }
+      const inputType = "type" in field ? field.type : "";
+      if (inputType === "checkbox") {
+        content[name] = (field as HTMLInputElement).checked;
+      } else if (inputType === "number") {
+        content[name] = field.value === "" ? "" : Number(field.value);
+      } else {
+        content[name] = field.value;
+      }
+    }
+    post({ type: "interaction", id, action, content });
+    return;
+  }
+  post({ type: "interaction", id, action });
+}
+
 function renderItem(item: ChatItem): HTMLElement {
   const element = document.createElement("div");
   element.className = `item item-${item.kind}`;
@@ -947,7 +1110,7 @@ function renderItem(item: ChatItem): HTMLElement {
     }
     case "assistant": {
       element.innerHTML = `
-        <div class="author">${icon("sparkle")}<span>Cursor</span></div>
+        <div class="author">${icon("sparkle")}<span>Grok Build</span></div>
         <div class="md"></div>`;
       updateAssistant(element, item);
       break;
@@ -1069,6 +1232,21 @@ function renderItem(item: ChatItem): HTMLElement {
           <button type="button" class="ghost open-plan-uri plan-link-open" data-plan-uri="${escapeHtml(item.planUri)}" title="打开计划" aria-label="打开计划"><span class="codicon codicon-go-to-file" aria-hidden="true"></span></button>
           <span class="plan-link-title">${escapeHtml(item.title)}</span>
         </div>`;
+      break;
+    }
+    case "question": {
+      element.classList.add("item-permission", "item-question");
+      element.innerHTML = renderQuestionCard(item);
+      break;
+    }
+    case "plan_approval": {
+      element.classList.add("item-permission", "item-plan-approval");
+      element.innerHTML = renderPlanApprovalCard(item);
+      break;
+    }
+    case "elicitation": {
+      element.classList.add("item-permission", "item-elicitation");
+      element.innerHTML = renderElicitationCard(item);
       break;
     }
   }
@@ -2001,14 +2179,19 @@ function renderSessions(sessions: { sessionId: string; title: string; updatedAt?
   heading.textContent = "Recent sessions";
   sessionMenu.appendChild(heading);
   for (const entry of sessions) {
-    const row = document.createElement("button");
-    row.className = "menu-row";
+    const row = document.createElement("div");
+    row.className = "menu-row session-menu-row";
     if (session?.sessionId === entry.sessionId) {
       row.classList.add("current");
     }
-    row.textContent = entry.title;
+    const title = document.createElement("span");
+    title.className = "session-menu-row-title";
+    title.textContent = entry.title;
     // AI-assisted: show the full session title on hover when the row is truncated
-    row.title = entry.title;
+    title.title = entry.title;
+    row.append(title, createHistoryDeleteButton("删除会话", () => {
+      post({ type: "deleteSession", sessionId: entry.sessionId });
+    }));
     row.addEventListener("click", () => {
       post({ type: "loadSession", sessionId: entry.sessionId, forceReload: true });
       sessionMenu.classList.add("hidden");
@@ -2535,6 +2718,14 @@ transcript.addEventListener("click", (event) => {
     }
     return;
   }
+  const interactButton = target.closest<HTMLElement>(".interact-btn[data-action]");
+  if (interactButton?.dataset.action) {
+    const item = interactButton.closest<HTMLElement>(".item[data-id]");
+    if (item?.dataset.id) {
+      postInteraction(item, interactButton.dataset.action);
+    }
+    return;
+  }
   const anchor = target.closest<HTMLAnchorElement>("a[href]");
   if (anchor) {
     event.preventDefault();
@@ -2612,6 +2803,9 @@ function handleHostMessage(message: HostMessage): void {
       planCatalog = message.catalog;
       if (isPlanMenuOpen()) {
         renderPlanMenu();
+        if (planSearchInput.value.trim()) {
+          schedulePlanSearch();
+        }
       }
       break;
     case "planSearchResults": {

@@ -151,6 +151,7 @@ export type WebviewMessage =
   | { type: "newSession" }
   | { type: "loadSession"; sessionId: string; forceReload?: boolean }
   | { type: "closeSession"; sessionId: string }
+  | { type: "deleteSession"; sessionId: string }
   | { type: "listSessions" }
   | { type: "setMode"; modeId: string }
   | { type: "setModel"; modelId: string }
@@ -162,6 +163,14 @@ export type WebviewMessage =
   | { type: "attachKind"; kind: "selection" | "file" | "diagnostics" | "image" }
   | { type: "attachImage"; mimeType: string; data: string }
   | { type: "permission"; id: string; optionId: string }
+  | {
+      type: "interaction";
+      id: string;
+      action: string;
+      answers?: { questionId: string; selectedOptionIds: string[] }[];
+      feedback?: string;
+      content?: Record<string, unknown>;
+    }
   | { type: "openDiff"; toolId: string; index: number }
   | { type: "openFile"; path: string; line?: number; endLine?: number }
   | { type: "openLink"; href: string }
@@ -175,6 +184,7 @@ export type WebviewMessage =
   | { type: "refreshPlanCatalog" }
   | { type: "newPlan" }
   | { type: "openPlan"; path: string }
+  | { type: "deletePlan"; path: string }
   | { type: "openPlanSession"; path: string }
   | { type: "openPlanLink"; planUri: string }
   | { type: "searchPlans"; query: string; requestId: number }
